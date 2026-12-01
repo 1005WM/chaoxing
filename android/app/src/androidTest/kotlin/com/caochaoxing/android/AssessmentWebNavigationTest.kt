@@ -25,6 +25,8 @@ import com.caochaoxing.android.ui.theme.CaochaoxingTheme
 import java.io.File
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicBoolean
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -52,6 +54,8 @@ class AssessmentWebNavigationTest {
         val list = "https://mooc1.chaoxing.com/mooc2/work/list?enc=fixture-list"
         val automation = instrumentation.uiAutomation
         val ready = ArrayBlockingQueue<WebView>(1)
+        val listLoads = AtomicInteger()
+        val failNetwork = AtomicBoolean(false)
 
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->
@@ -75,7 +79,9 @@ class AssessmentWebNavigationTest {
                             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) =
                                 original.onReceivedError(view, request, error)
 
-                            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
+                            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                                if (request.url.toString() == list) listLoads.incrementAndGet()
+                                if (failNetwork.get()) return null
                                 val page = when (request.url.toString()) {
                                     desktop -> fixture(
                                         "模拟电脑版作业",
@@ -146,6 +152,7 @@ class AssessmentWebNavigationTest {
                 assertTrue(switch.performAction(AccessibilityNodeInfo.ACTION_CLICK))
             }
 
+            if (!opensDetail) switchTo("切换到电脑版")
             checkPage("模拟电脑版作业", "Windows NT")
             evaluate("document.getElementById('blank').click()")
             if (opensDetail) {
@@ -177,6 +184,41 @@ class AssessmentWebNavigationTest {
             checkPage("模拟电脑版作业", "Windows NT")
             evaluate("document.getElementById('mobile').click()")
             checkPage("模拟电脑版作业列表", "Windows NT")
+
+            // 模拟页面仍在加载。刷新按钮应保持可点击，并重载当前列表。
+            val loadingCount = listLoads.get()
+            scenario.onActivity { web.webViewClient.onPageStarted(web, list, null) }
+            switchTo("刷新页面")
+            waitFor("location.href === '$list' && document.querySelector('h1')?.textContent === '模拟电脑版作业列表'",
+                "Refreshing while loading left the current page")
+            val loadingDeadline = SystemClock.uptimeMillis() + 5000
+            while (listLoads.get() <= loadingCount && SystemClock.uptimeMillis() < loadingDeadline) SystemClock.sleep(100)
+            assertTrue("Loading page did not reload", listLoads.get() > loadingCount)
+
+            // 当前列表发生网络错误时，重试应停留在此页，不回到初始作业入口。
+            scenario.onActivity {
+                failNetwork.set(true)
+                web.settings.blockNetworkLoads = true
+                web.loadUrl(list)
+            }
+            val noticeDeadline = SystemClock.uptimeMillis() + 5000
+            while (automation.rootInActiveWindow.findDescription("网页加载失败") == null &&
+                SystemClock.uptimeMillis() < noticeDeadline
+            ) SystemClock.sleep(100)
+            assertTrue(automation.rootInActiveWindow.findDescription("网页加载失败") != null)
+            val errorCount = listLoads.get()
+            scenario.onActivity {
+                failNetwork.set(false)
+                web.settings.blockNetworkLoads = false
+            }
+            automation.waitForIdle(350, 5000)
+            switchTo("刷新页面")
+            val errorDeadline = SystemClock.uptimeMillis() + 5000
+            while (listLoads.get() <= errorCount && SystemClock.uptimeMillis() < errorDeadline) SystemClock.sleep(100)
+            assertTrue("Failed page did not reload its current URL", listLoads.get() > errorCount)
+            checkPage("模拟电脑版作业列表", "Windows NT")
+            assertTrue(evaluate("location.href === '$list'") == "true")
+            capturePage("refreshed")
         }
     }
 
@@ -190,7 +232,7 @@ class AssessmentWebNavigationTest {
 
     private fun AccessibilityNodeInfo?.findDescription(text: String): AccessibilityNodeInfo? {
         if (this == null) return null
-        if (contentDescription?.toString() == text) return this
+        if (contentDescription?.toString() == text || this.text?.toString() == text) return this
         for (index in 0 until childCount) getChild(index).findDescription(text)?.let { return it }
         return null
     }

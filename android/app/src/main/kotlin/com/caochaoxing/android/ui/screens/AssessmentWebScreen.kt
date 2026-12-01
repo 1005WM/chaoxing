@@ -491,19 +491,15 @@ fun AssessmentWebScreen(
                     }
                     IconButton(
                         onClick = {
-                            if (redirectedToMobile || errorMessage != null) {
-                                triedDesktopCourse = false
-                                openedHomeworkTab = false
-                                redirectedToMobile = false
-                                errorMessage = null
-                                webView.loadUrl(if (desktopMode) url else (mobileUrl ?: url))
-                            } else {
-                                webView.reload()
-                            }
+                            webView.stopLoading()
+                            redirectedToMobile = false
+                            errorMessage = null
+                            isLoading = true
+                            webView.reload()
                         },
                         enabled = !blocked,
                     ) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "刷新", tint = CxPalette.accent)
+                        Icon(Icons.Rounded.Refresh, contentDescription = "刷新页面", tint = CxPalette.accent)
                     }
                 },
             )
