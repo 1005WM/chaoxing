@@ -1,26 +1,40 @@
 # Caochaoxing
 
-[![Release](https://img.shields.io/github/v/release/Pybsama/Caochaoxing?label=Release&color=2563eb)](https://github.com/Pybsama/Caochaoxing/releases/latest)
-[![Android CI](https://github.com/Pybsama/Caochaoxing/actions/workflows/android-ci.yml/badge.svg)](https://github.com/Pybsama/Caochaoxing/actions/workflows/android-ci.yml)
-[![Swift CI](https://github.com/Pybsama/Caochaoxing/actions/workflows/swift-ci.yml/badge.svg)](https://github.com/Pybsama/Caochaoxing/actions/workflows/swift-ci.yml)
+[![Release](https://img.shields.io/github/v/release/1005WM/chaoxing?label=Release&color=2a7a5f)](https://github.com/1005WM/chaoxing/releases/latest)
+[![Android CI](https://github.com/1005WM/chaoxing/actions/workflows/android-ci.yml/badge.svg)](https://github.com/1005WM/chaoxing/actions/workflows/android-ci.yml)
+[![Swift CI](https://github.com/1005WM/chaoxing/actions/workflows/swift-ci.yml/badge.svg)](https://github.com/1005WM/chaoxing/actions/workflows/swift-ci.yml)
 [![License: AGPL-3.0-only](https://img.shields.io/badge/License-AGPL--3.0--only-orange.svg)](LICENSE)
 ![Platforms](https://img.shields.io/badge/Platforms-macOS%20%7C%20iOS%20%7C%20iPadOS%20%7C%20Android-2ea44f)
 
-> **快速下载**：前往 [**GitHub Releases**](https://github.com/Pybsama/Caochaoxing/releases/latest) 直接获取 **Android 安装包（APK）** 与 **macOS（Apple Silicon `.app.zip`）**；iOS / iPadOS 目前可通过 Xcode 自行签名安装，后续计划开放 TestFlight。
+> **Android 下载**：[下载 v1.6.21 APK](https://github.com/1005WM/chaoxing/releases/download/v1.6.21/Caochaoxing-v1.6.21-android-universal-debug.apk)，或前往 [GitHub Releases](https://github.com/1005WM/chaoxing/releases/latest) 查看最新版本。支持 Android 8.0 及以上。
+>
+> **详细使用说明**：[Caochaoxing Android 使用说明](https://blog.0913000.xyz/posts/caochaoxing-android-manual/)，包含登录、AI 答题、刷课、签到、备份与更新等操作。
 
 ![项目封面：蓝色短发的动画角色站在咖啡机前](docs/artwork/project-cover.jpg)
 
-Caochaoxing 是一个面向 **macOS、iOS / iPadOS 和 Android** 的非官方学习通客户端。你可以用自己的账号查看课程、群聊、课堂签到活动和章节任务点。Apple 两端提供课程视频和直播回放的内嵌播放器。Android 可查看任务进度，也可从有原网页链接的回放进入浏览器；本 fork 的 Android 端还提供课程**作业 / 考试**的只读列表与完成情况统计（见[作业 / 考试](#本-fork-新增作业--考试android)）。
+Caochaoxing 是一个面向 **macOS、iOS / iPadOS 和 Android** 的非官方学习通客户端，可集中查看课程、作业、考试、群聊和课堂活动。本仓库重点扩展 Android 端，提供按课程分组的待办、AI 答题与答案回填、课程任务进度、签到工作台和应用更新。Apple 两端的源码与构建说明继续保留。
+
+## Android 安装与升级
+
+- 当前发布版本为 **v1.6.21**，构建号 **36**，安装包标识为 `com.caochaoxing.android.debug`。
+- 从上方链接下载 APK 后安装。本版与 **v1.6.20、v1.6.19 签名相同**，可直接覆盖安装，保留已有账号和设置。
+- **v1.6.18 签名不同**。从该版本升级前，请先在设置中导出包含会话的备份，妥善保存，再卸载旧版、安装新版并导入备份。备份包含账号凭据，不要公开分享。
+- 本仓库当前最新版 Release 提供 Android APK、`latest.json` 和 `SHA256SUMS.txt`。Apple 平台请按下方构建说明自行编译。
+
+**v1.6.21 更新**：新增启动欢迎弹窗、四项功能简介和使用说明入口。勾选「以后不再提醒」并点击「开始使用」后，后续启动不再弹出。原有四页首次使用介绍继续保留。
 
 > **代签功能尚未经过大范围测试，实际考勤效果仍待验证。** 如果遇到问题，欢迎在本仓库的 **Issues → New issue** 反馈。请写明设备、版本、操作步骤及预期和实际结果，并隐去账号、Cookie、课堂二维码等个人信息。详见[反馈与贡献](#反馈与贡献)。
 
+## 支持平台
+
 - **macOS 桌面端（`CaochaoxingMac`）**：原生 Swift 6 / SwiftUI 桌面应用，支持多账号快捷切换（顶栏菜单、侧边栏、设置页、`⌥⌘1..9` 快捷键）、完整 5 类签到/签退/独立扫码/本地滑块与底库人脸核验，以及内嵌视频播放器与多路合法同步看课引擎（默认仅看当前选中课程，支持可选开启跨课程自动匹配）。
 - **iOS / iPadOS 端（`CaochaoxingIOS`）**：使用 Swift 6 / SwiftUI 与本地 Swift Package `ChaoxingCore`，支持 **iPadOS 双栏 `NavigationSplitView` 与多列并行视频网格**、顶栏多账号快捷切换菜单、完整 5 类签到工作台，以及与 macOS / Android 对齐的「课程看课」分栏（支持 1/2/3/5 路并发、普通视频/音频、`zhibo.chaoxing.com` 外站直播回放并行播放与 HLS→MP4 自动回退、PDF/文档一键完成、全屏视频预览、403 自动限流降级与防息屏）。
-- **Android 端（`android/`）**：使用 Kotlin 2.0.21 / Jetpack Compose（Material 3）与纯 JVM 核心模块 `:core`（`com.caochaoxing.core`）。提供签到工作台、课程章节和多任务进度面板，以及本 fork 新增的**作业 / 考试**只读分栏。回放原网页通过浏览器打开。地图使用开放数据，扫码使用 CameraX 和 ZXing。
+- **Android 端（`android/`）**：使用 Kotlin 2.0.21 / Jetpack Compose（Material 3）与纯 JVM 核心模块 `:core`（`com.caochaoxing.core`）。提供课程与待办、作业 / 考试网页、AI 答题与答案回填、签到工作台、课程章节和多任务进度面板。界面采用灰绿背景和绿色强调色，支持深色模式。地图使用开放数据，扫码使用 CameraX 和 ZXing。
 
-本项目参考并改写了 [aquamarine5/ChaoxingSignFaker](https://github.com/aquamarine5/ChaoxingSignFaker) 的部分协议实现，采用 **AGPL-3.0-only** 发布；详见 [LICENSE](LICENSE) 与 [来源和版权说明](THIRD_PARTY_NOTICES.md)。本项目由 Pybsama 维护，与超星、学校及上游作者没有官方隶属或背书关系。
+本仓库基于 [Pybsama/Caochaoxing](https://github.com/Pybsama/Caochaoxing) 扩展 Android 功能，并保留原作者的版权和来源说明。项目参考并改写了 [aquamarine5/ChaoxingSignFaker](https://github.com/aquamarine5/ChaoxingSignFaker) 的部分协议实现，采用 **AGPL-3.0-only** 发布；详见 [LICENSE](LICENSE) 与 [来源和版权说明](THIRD_PARTY_NOTICES.md)。本仓库与超星、学校及上游作者没有官方隶属或背书关系。
 
-## 作者的话
+<details>
+<summary>上游作者的话（历史说明）</summary>
 
 大家好。我试着写了一个学习通的代签软件。起因是我觉得水课太多，很浪费我们大学生的时间，很多其他课程也将我们的时间切成小段，没办法长期做自己的事情。如果让室友代签，需要多个设备，实践上是很麻烦的。后续我也加了刷课程观看的功能，自动过课程任务点。
 
@@ -29,6 +43,8 @@ Caochaoxing 是一个面向 **macOS、iOS / iPadOS 和 Android** 的非官方学
 欢迎在自己的手机上试用。遇到问题，可以在 Issues 里写下设备、系统版本、项目版本，以及哪一步和预期不同。若在教师或管理员授权的独立测试班级核验过结果，也欢迎分别写明客户端提示和后台记录。反馈时请隐去账号、Cookie、活动二维码等个人信息。
 
 计划在 TestFlight 发布 iOS 版本，[Releases](https://github.com/Pybsama/Caochaoxing/releases) 中已放上去安卓版和 Mac 版（Mac 显然不能扫码，所以主要是刷课而已）。现在有 Mac 的用户可以用 Xcode 打开源码，自行签名安装到 iPhone 或 iPad。
+
+</details>
 
 ## iPhone / iPad 如何安装
 
@@ -39,12 +55,14 @@ Caochaoxing 是一个面向 **macOS、iOS / iPadOS 和 Android** 的非官方学
 
 ## 验证状态
 
+Android 一栏为 v1.6.21 发布验证结果。Apple 平台沿用已有验证记录，本次未重新构建或测试。
+
 新版本分别显示本次请求获接受、此前已签、失败或未确认的数量。旧记录保留原来的合计，并标明可能包含此前已签。客户端收到的回执仍缺少与真实课堂后台考勤记录的核对。
 
 | 环境 | 已验证的范围 |
 | --- | --- |
 | iOS / iPadOS | Xcode 26.3 完成通用模拟器 Release 编译、链接及资源打包，并在全新的 iPhone 17 模拟器启动至登录页。此前的授权账号登录及课程、活动读取见 [iOS 验证记录](docs/VALIDATION.md)。 |
-| Android | 本 fork：`:core` 82 项 + `:app` 38 项单元测试通过（含作业/考试解析、截止时间、课程列表总览与控制器测试），Debug APK 构建成功；未重跑 Lint 与设备测试，也未在真实账号核对作业/考试接口。上游记录：Lint 12 个警告、0 个错误，API 35 模拟器 6 项设备测试通过。[活动导航测试](android/app/src/androidTest/kotlin/com/caochaoxing/android/SimulatedActivityNavigationTest.kt) · [密码表单测试](android/app/src/androidTest/kotlin/com/caochaoxing/android/PasswordRecreationTest.kt) · [此前的授权账号验证](docs/ANDROID_UI_VALIDATION.md) |
+| Android | `:core` 98 项和 `:app` 60 项单元测试通过，APK 构建及 GitHub Android CI 通过，Lint 无错误。12 项相关界面测试通过，覆盖首次介绍、欢迎弹窗、说明链接、提醒保存、登录表单和活动导航。模拟器已核对冷启动、覆盖安装、深色模式和两倍字号；尚未进行真机及真实课堂回归。[欢迎弹窗测试](android/app/src/androidTest/kotlin/com/caochaoxing/android/WelcomeDialogTest.kt)、[活动导航测试](android/app/src/androidTest/kotlin/com/caochaoxing/android/SimulatedActivityNavigationTest.kt)、[此前的授权账号验证](docs/ANDROID_UI_VALIDATION.md)。 |
 | macOS / Swift Package | 122 项 Swift 测试通过，覆盖共享库、iOS 状态控制器和 macOS 账号操作。macOS Release 可执行文件构建及本地签名校验通过。回放测试使用模拟响应，本轮未核对线上学习记录。[macOS 回归测试](Tests/CaochaoxingMacTests/MacAppStateRegressionTests.swift) |
 
 欢迎在自己的设备上试用，并通过 GitHub Issues 反馈成功或失败的结果。如果希望验证提交后的记录，请使用由教师或管理员明确授权、与正式考勤隔离的测试班级和测试账号，并请组织者核对后台记录。
@@ -67,7 +85,10 @@ Caochaoxing 是一个面向 **macOS、iOS / iPadOS 和 Android** 的非官方学
   - 系统选图识别二维码（iOS 使用 `PhotosPicker`；Android 使用 `PickVisualMedia`，无需宽泛相册读取权限）与文本/链接粘贴解析（三端均支持）。
   - 拍照防重复处理（Android `AndroidImageObfuscator` 支持 EXIF 方向归一化、微裁切与缩放、稀疏像素扰动及 JPEG `COM` 注释块写入）。
 - **滑块验证**：三端统一使用本地像素边缘梯度匹配自动识别（纯代码计算，不使用 ONNX 推理），自动识别失败时回退手动滑块弹窗，并支持多账号并发验证排队。
-- **作业与考试（本 fork，仅 Android）**：课程详情新增「作业/考试」分栏，只读读取该课程全部作业与考试，展示服务端原文状态（未交 / 待批阅 / 已批阅 / 已过期等）、**精确到分的截止时间与剩余时间**，以及汇总统计（未完成、已完成、已过期、状态未知）。课程列表会显示每门课的未完成数量，并提供**按科目分组的待办清单**；点击作业条目会用当前会话在应用内 WebView 打开**电脑版网页**（可切手机版，只读展示，不自动提交；学习通网页依赖的跳转桥做了最小兼容）。不打开做题页、不提交、不修改服务端状态。数据源与解析边界见 [docs/ANDROID_ASSESSMENTS.md](docs/ANDROID_ASSESSMENTS.md)。
+- **作业与考试（本 fork，仅 Android）**：展示服务端状态、截止时间、剩余时间和未完成数量，提供按课程分组的待办清单。条目使用当前会话在应用内 WebView 打开，可在有可用链接时切换电脑版 / 手机版。右上角最右侧按钮用于刷新当前网页，加载中或报错后也可点击。列表读取不会提交作业，答案回填后仍需自行核对并在网页操作。
+- **AI 答题（本 fork，仅 Android）**：识别作业或章节测验的题干、选项、题图和公式，生成建议答案与解答思路。支持编辑、复制和回填；含公式的解析按正文实际高度显示。需要自行配置兼容 Chat Completions 的 HTTPS 接口、API Key 和模型，题目及题图会发送到所配置的模型服务。
+- **首次介绍与欢迎弹窗（本 fork，仅 Android）**：首次启动依次介绍 App、AI 答题、刷课和签到。完成或跳过后不再显示四页介绍。欢迎弹窗另行提供功能简介、使用说明和「以后不再提醒」选项，支持深色模式和大字体。
+- **应用更新（Android）**：从本仓库 GitHub Releases 检查新版本，显示下载进度，并在安装前检查包名、签名、版本和文件摘要。
 - **数据安全与备份**：
   - iOS 在应用沙盒内保存 `state.json`。按下方命令构建的 macOS 版将会话保存在当前用户的 `~/Library/Application Support/Caochaoxing/state.json`，文件权限为 `0600`。Android 使用 **Android Keystore AES-256-GCM** 加密存储 `filesDir/caochaoxing/state.enc`。
   - 本地保留最近 100 条签到历史。iOS 和 Android 支持导入、导出格式兼容的 JSON 备份，默认不含账号凭据。Android 使用系统文件选择器。
@@ -77,14 +98,25 @@ Caochaoxing 是一个面向 **macOS、iOS / iPadOS 和 Android** 的非官方学
 
 ## 本 fork 新增：作业 / 考试（Android）
 
-课程详情页在「签到」「看课」之外新增第三个分栏，只读读取这门课的全部作业与考试：
+课程详情页在「签到」「看课」之外提供「作业 / 考试」分栏，读取这门课的全部作业与考试：
 
 - **数据源**：`/phone/moocAnalysis/workList` 与 `/phone/moocAnalysis/examList`（同源 Cookie；首选 `mooc1-api.chaoxing.com`，失败回退 `mooc1` / `mooc1-2`）。
 - **展示**：服务端原文状态 + 统一归类（未完成 / 进行中 / 已提交 / 待批阅 / 已批阅 / 已过期 / 状态未知），精确到分的截止时间与剩余时间，以及未完成 / 已完成 / 已过期统计。
-- **边界**：只读，不打开做题页、不提交、不修改服务端状态；单边接口失败时保留另一边结果并提示。
-- 详细页面结构、解析规则与已知限制见 [docs/ANDROID_ASSESSMENTS.md](docs/ANDROID_ASSESSMENTS.md)。
+- **网页入口**：点击条目打开应用内网页，保留当前账号会话。支持有可用链接的电脑版 / 手机版切换，以及对当前页面的刷新。
+- **AI 辅助**：在作业网页点击「AI 作答」读取题目，生成答案和解析。可核对后编辑、复制或回填答案，再自行完成网页操作。
+- **边界**：列表查询不会提交或修改服务端状态；单边接口失败时保留另一边结果并提示。实际作业页面依赖账号权限和学习通页面结构，读取不全时会提示重试或说明未识别内容。
+- 列表数据源、解析规则与早期实现记录见 [docs/ANDROID_ASSESSMENTS.md](docs/ANDROID_ASSESSMENTS.md)；当前操作流程见 [Android 使用说明](https://blog.0913000.xyz/posts/caochaoxing-android-manual/)。
 
 该功能基于未公开的 H5 页面结构，尚未在真实账号上核对接通结果；解析失败会明确报错，不会伪装成「没有作业」。
+
+## 首次使用与欢迎弹窗（Android）
+
+1. 首次启动时显示四页介绍，依次说明 App、AI 答题、刷课和签到。可左右滑动、点击「下一页」或「跳过」。
+2. 完成介绍后显示「欢迎使用 Caochaoxing」弹窗。点击《Caochaoxing Android 使用说明》会打开系统浏览器，返回后保留弹窗和勾选状态。
+3. 点击「开始使用」关闭本次提醒。若同时勾选「以后不再提醒」，后续启动、升级或切换账号都不再弹出。
+4. 返回键或点击弹窗外侧仅关闭本次提醒，不保存勾选。未选择不再提醒时，下次冷启动仍会显示，切到后台再回来不会重复弹出。
+
+更新提示在欢迎弹窗关闭后显示，避免多个弹窗重叠。清除应用数据或卸载后重新安装，本地介绍及提醒设置会重置。
 
 ## 零密钥开放地图与三坐标系协作（Android）
 
