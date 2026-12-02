@@ -10,6 +10,7 @@
 - 发布包沿用本机 Debug 签名，应用标识带 `.debug`。后续覆盖安装须保留同一签名并递增构建号。
 - v1.6.18 远端 APK 与本机签名不同，仓库未保存对应的签名文件。v1.6.19 继续沿用本机与 v1.6.12 相同的签名。从 v1.6.18 安装本版前，需导出备份，再卸载旧版、安装新版并导入备份。发布前核对上一版 APK 的证书，不能只凭版本号判断可覆盖安装。
 - APK 直传反复中断时，可以用临时分支上的手动 GitHub Actions 上传已签名的 APK 和更新文件。先后核对 SHA256，公开 Release 后移除临时分支。签名密钥留在本机。
+- 发布的 `latest.json` 和 `SHA256SUMS.txt` 统一使用 UTF-8 和 LF。Windows 生成后先统一换行，再与 Actions 上传文件核对摘要。
 - App 图标原图位于 `docs/artwork/Avatar.png`。Windows 用 `render-icon.ps1`，macOS 用 `render-icon.swift` 生成三端尺寸。彩色人物图不配置 Android `monochrome`，否则不透明照片会被整块染色。iOS 资源须为 1024 像素无透明通道 PNG。
 - iOS 需要配置 `iosStoreURL` 为真实 TestFlight 或 App Store 链接。macOS 通过发布资产的下载链接更新。Apple 构建依赖 macOS 和 Xcode。
 - 作业和考试并发读取时，重登会使另一请求的旧会话失效。两边均失败时优先显示实际的登录失败原因。
