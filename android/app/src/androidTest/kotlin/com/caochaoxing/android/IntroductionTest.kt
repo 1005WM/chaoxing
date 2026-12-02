@@ -77,6 +77,10 @@ class IntroductionTest {
                 val until = SystemClock.uptimeMillis() + 5000
                 while (!preferences.getBoolean("completed", false) && SystemClock.uptimeMillis() < until) SystemClock.sleep(50)
                 assertTrue(preferences.getBoolean("completed", false))
+                if (!(context.applicationContext as CaochaoxingApp).welcomeReminder.dismissed) {
+                    waitFor("欢迎使用 Caochaoxing")
+                    click("开始使用")
+                }
                 scenario.recreate()
                 automation.waitForIdle(350, 5000)
                 assertNull(find(titles.first()))

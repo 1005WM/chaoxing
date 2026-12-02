@@ -23,6 +23,11 @@ import kotlinx.coroutines.launch
  * Application entry point initializing encrypted persistence and the global [AndroidAppState].
  */
 class CaochaoxingApp : Application() {
+    internal val welcomeReminder by lazy {
+        com.caochaoxing.android.state.WelcomeReminder(
+            getSharedPreferences("welcome", Context.MODE_PRIVATE), applicationScope,
+        )
+    }
     val updateManager by lazy { com.caochaoxing.android.state.AppUpdateManager(this, applicationScope) }
     lateinit var aiStudyController: com.caochaoxing.android.state.AiStudyController
         private set

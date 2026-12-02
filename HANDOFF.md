@@ -68,7 +68,12 @@
 ## Android 首次使用介绍
 
 - `IntroductionScreen.kt` 在 `MainActivity` 正常入口展示 App、AI 答题、刷课和签到四页介绍。支持左右滑动、下一页和跳过。
-- 完成或跳过后，将标记保存在独立的 `introduction` 偏好中。重启、更新和切换账号后均不重复展示。未完成时退出，下次继续显示介绍。更新弹窗在介绍结束后显示。
+- 完成或跳过后，将标记保存在独立的 `introduction` 偏好中。重启、更新和切换账号后均不重复展示。未完成时退出，下次继续显示介绍。
+- 介绍结束后显示 `WelcomeDialogHost` 欢迎弹窗，关闭后才挂载更新弹窗。`WelcomeReminder` 由 Application 持有，同一进程内切换页面、账号或重建 Activity 不会重复提醒。未选择不再提醒时，下次冷启动仍显示。
+- 只有勾选「以后不再提醒」并点击「开始使用」才保存独立的 `welcome/suppressed` 标记。返回键和点击外侧只关闭本次提醒。保存失败保留弹窗并允许重试，保存任务不随 Activity 重建取消。
+- 欢迎弹窗使用系统默认窗口宽度，保留外侧点击关闭。不要用全屏 Dialog 加内容水平留白代替窗口边界，否则外侧点击可能无法触发关闭。
+- 欢迎弹窗的文章链接使用系统浏览器打开 `https://blog.0913000.xyz/posts/caochaoxing-android-manual/`。打开链接不会保存勾选或关闭欢迎弹窗。
+- `WelcomeDialogTest` 覆盖提醒保存、重建、前后台切换、返回取消、说明链接、保存失败重试和深色模式。传入 `capture=true` 可保存弹窗截图到应用缓存。
 - `IntroductionTest` 覆盖四页顺序、页面重建、完成、跳过和再次启动。传入 `capture=true` 可将四页截图保存到应用缓存。
 
 ## Android 作业网页

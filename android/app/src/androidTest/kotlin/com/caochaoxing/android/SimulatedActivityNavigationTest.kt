@@ -120,10 +120,16 @@ class SimulatedActivityNavigationTest {
             runBlocking { state.loadFromDisk() }
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 val startupDeadline = SystemClock.uptimeMillis() + 10000
-                while (node("跳过") == null && node("登录学习通") == null && SystemClock.uptimeMillis() < startupDeadline) {
+                while (node("跳过") == null && node("欢迎使用 Caochaoxing") == null && node("登录学习通") == null && SystemClock.uptimeMillis() < startupDeadline) {
                     SystemClock.sleep(100)
                 }
                 if (node("跳过") != null) click("跳过")
+                // The welcome reminder is separate from the four-page introduction.
+                val welcomeDeadline = SystemClock.uptimeMillis() + 5000
+                while (node("欢迎使用 Caochaoxing") == null && node("登录学习通") == null && SystemClock.uptimeMillis() < welcomeDeadline) {
+                    SystemClock.sleep(100)
+                }
+                if (node("欢迎使用 Caochaoxing") != null) click("开始使用")
                 waitFor("登录学习通")
                 capture("login")
                 scenario.onActivity { it.setContent { CaochaoxingTheme { CaochaoxingMainRoot(state) } } }

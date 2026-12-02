@@ -39,8 +39,11 @@ class PasswordRecreationTest {
         val password = "SYNTHETIC-PASSWORD-ONLY"
         // Mount the same add-account form on both activity instances without signing in.
         val callback = ActivityLifecycleCallback { activity, stage ->
-            if (addAccount && activity is MainActivity && stage == Stage.CREATED) {
-                activity.setContent { CaochaoxingTheme { OtherUsersScreen(app.appState, onBack = {}) } }
+            if (activity is MainActivity && stage == Stage.CREATED) {
+                app.welcomeReminder.dismiss()
+                if (addAccount) {
+                    activity.setContent { CaochaoxingTheme { OtherUsersScreen(app.appState, onBack = {}) } }
+                }
             }
         }
         val monitor = ActivityLifecycleMonitorRegistry.getInstance()
