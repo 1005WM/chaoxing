@@ -52,6 +52,26 @@ import java.io.IOException
 @OptIn(ExperimentalCoroutinesApi::class)
 class AndroidAppStateTest {
     @Test
+    fun failedPreparationDoesNotUploadOrSubmitPhotoOrMarkSigned() = runTest {
+        val account = sampleAccount("photo-preparation", isPrimary = true)
+        val state = AndroidAppState(
+            InMemoryPersistenceStore(ChaoxingAppStateSnapshot(accounts = listOf(account))),
+            FakeAppStateDependencies(onPrepareSign = { _, _ ->
+                throw ChaoxingError.NetworkError(503, "签到准备请求失败，请刷新活动后重试")
+            }), backgroundScope,
+        )
+        state.loadFromDisk()
+        var operationCalls = 0
+        val results = state.executeSignBatch(resultTestActivity.copy(otherId = "0"), setOf(account.phoneNumber)) { _, _, _, _ ->
+            operationCalls++
+            ChaoxingSignOutcome(true, "不应提交")
+        }
+        assertEquals(0, operationCalls)
+        assertEquals(BatchSignDisposition.FAILED_OR_UNCONFIRMED, results.single().disposition)
+        assertTrue(results.single().message.contains("签到准备请求失败"))
+    }
+
+    @Test
     fun activityListUsesConfirmedAttendanceAndKeepsAccountsSeparate() = runTest {
         val first = sampleAccount("list-first")
         val second = sampleAccount("list-second")

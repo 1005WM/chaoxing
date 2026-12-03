@@ -23,7 +23,8 @@ import kotlinx.serialization.json.contentOrNull
 data class AiConfig(val url: String = "", val key: String = "", val model: String = "", val followStudy: Boolean = false)
 
 data class AiDraft(val title: String, val questions: List<AiQuestion> = emptyList(), val answers: Map<String, AiAnswer> = emptyMap(),
-    val errors: Map<String, String> = emptyMap(), val running: Boolean = false, val message: String = "")
+    val errors: Map<String, String> = emptyMap(), val running: Boolean = false, val message: String = "",
+    val unresponsiveIds: Set<String> = emptySet())
 
 /** Rendered questions only. No answer inputs, scripts, credentials or hidden fields are sent to AI. */
 internal val EXTRACT_AI_QUESTIONS = """
@@ -306,11 +307,19 @@ class AiStudyController(private val context: Context, private val appState: Andr
         return questions
     }
 
-    fun generate(id: String, title: String, questions: List<AiQuestion>? = null, automaticRequest: Boolean = false, retryId: String? = null) {
+    fun retryUnresponsive(id: String) {
+        val draft = _drafts.value[id] ?: return
+        val targets = draft.unresponsiveIds - draft.answers.keys
+        if (targets.isEmpty()) return
+        generate(id, draft.title, draft.questions, retryIds = targets)
+    }
+
+    fun generate(id: String, title: String, questions: List<AiQuestion>? = null, automaticRequest: Boolean = false,
+        retryId: String? = null, retryIds: Set<String>? = null) {
         if (jobs[id]?.isActive == true) return
         val config = _config.value
         if (config.url.isBlank() || config.key.isBlank() || config.model.isBlank()) {
-            _drafts.value = _drafts.value + (id to AiDraft(title, message = "请先配置 AI 接口、Key 和模型"))
+            _drafts.value = _drafts.value + (id to (_drafts.value[id] ?: AiDraft(title)).copy(message = "请先配置 AI 接口、Key 和模型"))
             return
         }
         if (automaticRequest) automatic += id
@@ -324,24 +333,38 @@ class AiStudyController(private val context: Context, private val appState: Andr
                     require(list.isNotEmpty()) { "未识别到题目。请打开题目页后重试，锁定测验需先完成前置学习" }
                     var draft = (old?.takeIf { it.questions == list } ?: AiDraft(title, list)).copy(running = true, message = "正在生成")
                     _drafts.value = _drafts.value + (id to draft)
-                    for (question in list) {
+                    val targets = list.filter { question ->
+                        when {
+                            retryIds != null -> question.id in retryIds && question.id !in draft.answers
+                            retryId != null -> question.id == retryId
+                            else -> question.id !in draft.answers
+                        }
+                    }
+                    for ((index, question) in targets.withIndex()) {
                         ensureActive()
-                        if (retryId != null && question.id != retryId) continue
-                        if (retryId == null && question.id in draft.answers) continue
+                        val progress = if (retryIds != null) "正在重试 ${index + 1}/${targets.size}" else "正在生成"
+                        draft = draft.copy(message = progress)
+                        _drafts.value = _drafts.value + (id to draft)
                         try {
                             if (question.images.isNotEmpty()) {
-                                _drafts.value = _drafts.value + (id to draft.copy(message = "正在读取题图"))
+                                _drafts.value = _drafts.value + (id to draft.copy(message = "$progress，正在读取题图"))
                             }
                             val prepared = imageReader.prepare(question)
                             val answer = api.answer(config.url, config.key, config.model, prepared)
                             ensureActive()
-                            draft = draft.copy(answers = draft.answers + (question.id to answer), errors = draft.errors - question.id)
+                            draft = draft.copy(answers = draft.answers + (question.id to answer), errors = draft.errors - question.id,
+                                unresponsiveIds = draft.unresponsiveIds - question.id)
                         } catch (e: CancellationException) { throw e }
-                        catch (e: Exception) { draft = draft.copy(errors = draft.errors + (question.id to (e.message ?: "生成失败"))) }
+                        catch (e: Exception) {
+                            draft = draft.copy(errors = draft.errors + (question.id to (e.message ?: "生成失败")),
+                                unresponsiveIds = if (e is AiRequestException && e.unresponsive && question.id !in draft.answers)
+                                    draft.unresponsiveIds + question.id else draft.unresponsiveIds - question.id)
+                        }
                         if (phone != account) return@withLock
                         _drafts.value = _drafts.value + (id to draft)
                     }
-                    _drafts.value = _drafts.value + (id to draft.copy(running = false, message = "生成结束"))
+                    val message = if (retryIds != null) "重试结束，仍有 ${draft.unresponsiveIds.size} 题未响应" else "生成结束"
+                    _drafts.value = _drafts.value + (id to draft.copy(running = false, message = message))
                 }
             } catch (e: CancellationException) {
                 if (phone == account) _drafts.value[id]?.let { _drafts.value = _drafts.value + (id to it.copy(running = false, message = "已停止")) }

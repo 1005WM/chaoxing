@@ -87,6 +87,8 @@ import com.caochaoxing.android.ui.components.CxSectionHeader
 import com.caochaoxing.android.ui.components.CxSurfaceCard
 import com.caochaoxing.android.ui.components.CxTone
 import com.caochaoxing.android.ui.components.CxWellBox
+import com.caochaoxing.android.ui.components.LocationMapDialog
+import com.caochaoxing.android.ui.components.locationDialogModifier
 import com.caochaoxing.android.ui.theme.CxPalette
 import com.caochaoxing.android.ui.theme.CxTypography
 import com.caochaoxing.core.crypto.CoordinateConverter
@@ -366,6 +368,7 @@ private fun LocationPresetEditorDialog(
     var searchJob by remember { mutableStateOf<Job?>(null) }
 
     var selectedSystem by remember { mutableStateOf(CoordinateSystem.BD09) }
+    var showMapPicker by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
     var address by remember { mutableStateOf("") }
     var latText by remember { mutableStateOf("") }
@@ -544,12 +547,14 @@ private fun LocationPresetEditorDialog(
         }
     }
 
+    if (!showMapPicker) {
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         Scaffold(
-            modifier = Modifier.fillMaxSize(),
+            modifier = locationDialogModifier(),
+            contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
             containerColor = CxPalette.canvas,
             topBar = {
                 TopAppBar(
@@ -584,6 +589,11 @@ private fun LocationPresetEditorDialog(
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                CxSecondaryButton(onClick = { showMapPicker = true }, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Rounded.Map, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("地图选点")
+                }
                 CxSectionHeader(title = "OSM 地点搜索")
                 CxSurfaceCard(
                     modifier = Modifier.fillMaxWidth(),
@@ -985,6 +995,20 @@ private fun LocationPresetEditorDialog(
                 }
             }
         }
+    }
+    }
+    if (showMapPicker) {
+        LocationMapDialog(
+            initial = parsedCoordinate?.let { CoordinateConverter.toWgs84(it.first, it.second, selectedSystem) },
+            onDismiss = { showMapPicker = false },
+            onConfirm = { point ->
+                selectedSystem = CoordinateSystem.WGS84
+                latText = formatCoord6(point.latitude)
+                lonText = formatCoord6(point.longitude)
+                showMapPicker = false
+                showFeedback("已选定地图坐标，请核对名称与地址后保存")
+            },
+        )
     }
 }
 

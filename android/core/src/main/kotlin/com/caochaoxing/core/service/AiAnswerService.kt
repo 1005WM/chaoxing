@@ -23,6 +23,14 @@ data class AiQuestion(val id: String, val type: String, val text: String, val op
 @Serializable
 data class AiAnswer(val answer: String, val explanation: String, val notice: String = "")
 
+class AiRequestException(message: String, val unresponsive: Boolean, cause: IOException? = null) : IOException(message, cause)
+
+private fun aiConnectionError(cause: IOException): AiRequestException {
+    val retryable = cause !is javax.net.ssl.SSLException && cause !is java.net.ProtocolException
+    val timeout = cause is java.io.InterruptedIOException
+    return AiRequestException(if (timeout) "AI 接口请求超时，请重试" else "AI 接口连接失败，请检查地址和网络", retryable, cause)
+}
+
 class AiAnswerService(
     private val http: OkHttpClient = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
         .callTimeout(90, TimeUnit.SECONDS).build(),
@@ -96,13 +104,17 @@ class AiAnswerService(
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
-                if (continuation.isActive) continuation.resumeWithException(IOException("AI 接口连接失败，请检查地址和网络"))
+                if (continuation.isActive) continuation.resumeWithException(aiConnectionError(e))
             }
             override fun onResponse(call: Call, response: Response) {
                 response.use {
                     try {
                         require(!(vision && response.code in listOf(400, 415, 422))) { "接口拒绝了图片请求，请确认所选模型支持图像输入和 Chat Completions 图片格式" }
-                        require(response.isSuccessful) { "AI 接口返回 HTTP " + response.code + "，请检查 Key、额度和模型权限" }
+                        if (!response.isSuccessful) throw AiRequestException(
+                            if (response.code == 408 || response.code == 504) "AI 接口请求超时（HTTP ${response.code}），请重试"
+                            else "AI 接口返回 HTTP " + response.code + "，请检查 Key、额度和模型权限",
+                            unresponsive = response.code == 408 || response.code == 504,
+                        )
                         val source = response.body?.source() ?: error("AI 返回空响应")
                         val buffer = okio.Buffer()
                         while (buffer.size <= 2_000_000 && source.read(buffer, 8192) != -1L) { }
@@ -110,7 +122,8 @@ class AiAnswerService(
                         val value = json.parseToJsonElement(buffer.readUtf8())
                         if (continuation.isActive) continuation.resume(value)
                     } catch (e: Exception) {
-                        if (continuation.isActive) continuation.resumeWithException(e)
+                        val error = if (e is IOException && e !is AiRequestException) aiConnectionError(e) else e
+                        if (continuation.isActive) continuation.resumeWithException(error)
                     }
                 }
             }

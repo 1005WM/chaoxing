@@ -197,6 +197,105 @@ class ServicesAndSignExecutorTest {
             queryPairs.firstOrNull { it.first == name }?.second
     }
 
+    private fun successfulAnalysisResponse(request: RecordedRequest): MockResponse? = when (request.requestUrl?.encodedPath) {
+        "/pptSign/analysis" -> MockResponse().setBody("code='+'deadbeef';")
+        "/pptSign/analysis2" -> MockResponse().setBody("ok")
+        else -> null
+    }
+
+    @Test
+    fun `preparation failures are not reported as ready`() = runBlocking {
+        for (failure in listOf("analysis-http", "missing-code", "analysis2-http", "analysis2-login")) {
+            withServer(handler = { request ->
+                when (request.requestUrl?.encodedPath) {
+                    "/newsign/preSign" -> MockResponse().setBody("signstatus=0;")
+                    "/pptSign/analysis" -> when (failure) {
+                        "analysis-http" -> MockResponse().setResponseCode(503)
+                        "missing-code" -> MockResponse().setBody("<html>maintenance</html>")
+                        else -> MockResponse().setBody("code='+'deadbeef';")
+                    }
+                    "/pptSign/analysis2" -> if (failure == "analysis2-login") {
+                        MockResponse().setBody("<title>用户登录</title>")
+                    } else MockResponse().setResponseCode(503)
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }) { _, endpoints, recorded ->
+                val client = ChaoxingHttpClient.createForLoopbackTesting(syntheticSession())
+                try {
+                    val error = runCatching { ChaoxingSignExecutor.preSign(endpoints, client, syntheticActivity()) }.exceptionOrNull()
+                    when (failure) {
+                        "missing-code" -> assertTrue(error is ChaoxingError.ParseFailed)
+                        "analysis2-login" -> assertTrue(error is ChaoxingError.SessionExpired)
+                        else -> assertTrue(error is ChaoxingError.NetworkError)
+                    }
+                    assertFalse(recorded.any { it.path == "/pptSign/stuSignajax" })
+                } finally { client.invalidate() }
+            }
+        }
+    }
+
+    @Test
+    fun `photo environment rejection refreshes preparation once and reuses uploaded image`() = runBlocking {
+        for (result in listOf("success", "rejected-again", "already-signed", "expired", "preparation-failed", "captcha")) {
+            val submissions = AtomicInteger()
+            withServer(handler = { request ->
+                when (request.requestUrl?.encodedPath) {
+                    "/pptSign/stuSignajax" -> {
+                        if (submissions.incrementAndGet() == 1 || result == "rejected-again") {
+                            MockResponse().setBody("签到环境异常，请重新进入签到页")
+                        } else MockResponse().setBody(if (result == "captcha") "validate_fresh-challenge" else "success")
+                    }
+                    "/newsign/preSign" -> MockResponse().setBody(when (result) {
+                        "already-signed" -> "signstatus=1;"
+                        "expired" -> "下次早点哦"
+                        else -> "signstatus=0;"
+                    })
+                    "/pptSign/analysis" -> if (result == "preparation-failed") MockResponse().setResponseCode(503)
+                        else successfulAnalysisResponse(request)!!
+                    else -> successfulAnalysisResponse(request) ?: MockResponse().setResponseCode(404)
+                }
+            }) { _, endpoints, recorded ->
+                val client = ChaoxingHttpClient.createForLoopbackTesting(syntheticSession())
+                try {
+                    val outcome = runCatching { ChaoxingSignExecutor.signPhotoOrClick(endpoints, client, syntheticActivity(otherId = "0"), objectId = "uploaded-photo") }
+                    when (result) {
+                        "success" -> assertTrue(outcome.getOrThrow().success)
+                        "rejected-again" -> assertTrue(outcome.exceptionOrNull() is ChaoxingError.ServerMessage)
+                        "already-signed" -> assertTrue(outcome.exceptionOrNull() is ChaoxingError.AlreadySigned)
+                        "expired" -> assertTrue(outcome.exceptionOrNull() is ChaoxingError.SignExpired)
+                        "preparation-failed" -> assertTrue(outcome.exceptionOrNull() is ChaoxingError.NetworkError)
+                        "captcha" -> assertEquals("fresh-challenge", (outcome.exceptionOrNull() as ChaoxingError.CaptchaRequired).enc2)
+                    }
+                    val expectedSubmissions = if (result in listOf("already-signed", "expired", "preparation-failed")) 1 else 2
+                    assertEquals(expectedSubmissions, submissions.get())
+                    assertEquals(1, recorded.count { it.path == "/newsign/preSign" })
+                    assertTrue(recorded.filter { it.path == "/pptSign/stuSignajax" }.all { it.queryValue("objectId") == "uploaded-photo" })
+                    if (result == "success") assertEquals(listOf("/pptSign/stuSignajax", "/newsign/preSign", "/pptSign/analysis", "/pptSign/analysis2", "/pptSign/stuSignajax"), recorded.map { it.path })
+                } finally { client.invalidate() }
+            }
+        }
+    }
+
+    @Test
+    fun `other rejections and used captcha tokens do not trigger photo resubmission`() = runBlocking {
+        for ((message, objectId, validate) in listOf(
+            Triple("同一设备不允许重复签到", "photo", null),
+            Triple("签到环境异常，请联系老师", "photo", null),
+            Triple("validate_new-token", "photo", null),
+            Triple("签到环境异常，请重新进入签到页", null, null),
+            Triple("签到环境异常，请重新进入签到页", "photo", "used-validation"),
+        )) {
+            withServer(handler = { MockResponse().setBody(message) }) { _, endpoints, recorded ->
+                val client = ChaoxingHttpClient.createForLoopbackTesting(syntheticSession())
+                try {
+                    val outcome = runCatching { ChaoxingSignExecutor.signPhotoOrClick(endpoints, client, syntheticActivity(otherId = "0"), objectId, validate) }
+                    assertTrue(outcome.isFailure)
+                    assertEquals(listOf("/pptSign/stuSignajax"), recorded.map { it.path })
+                } finally { client.invalidate() }
+            }
+        }
+    }
+
     // -------------------------------------------------------------------------
     // Required Case 1: preSign 302 redirect to login page -> auto reLogin -> retry
     // -------------------------------------------------------------------------
@@ -268,7 +367,7 @@ class ServicesAndSignExecutorTest {
     fun `preSign handles alreadySigned expired noPermission unrecognizedPage and double-401 sessionExpired`() = runBlocking {
         withServer(
             handler = { req ->
-                when (req.requestUrl?.queryParameter("activePrimaryId")) {
+                successfulAnalysisResponse(req) ?: when (req.requestUrl?.queryParameter("activePrimaryId")) {
                     "1" -> MockResponse().setBody("""{"primaryAttend":{"status":1}}""")
                     "2" -> MockResponse().setBody("<html>下次早点哦</html>")
                     "3" -> MockResponse().setBody("校验失败，未查询到活动数据")
@@ -317,7 +416,7 @@ class ServicesAndSignExecutorTest {
         )
         val index = java.util.concurrent.atomic.AtomicInteger(0)
         withServer(
-            handler = { _ -> MockResponse().setBody(bodies[index.getAndIncrement() % bodies.size]) },
+            handler = { req -> successfulAnalysisResponse(req) ?: MockResponse().setBody(bodies[index.getAndIncrement() % bodies.size]) },
         ) { _, endpoints, _ ->
             val client = ChaoxingHttpClient.createForLoopbackTesting(syntheticSession())
             try {
@@ -343,7 +442,7 @@ class ServicesAndSignExecutorTest {
             "<html>您已签到：此处为往期记录说明</html>",
         )) {
             withServer(
-                handler = { _ -> MockResponse().setBody(body) },
+                handler = { req -> successfulAnalysisResponse(req) ?: MockResponse().setBody(body) },
             ) { _, endpoints, _ ->
                 val client = ChaoxingHttpClient.createForLoopbackTesting(syntheticSession())
                 try {
@@ -1286,6 +1385,7 @@ class ServicesAndSignExecutorTest {
                         """{"result":true,"data":{"activeList":[{"id":9001,"type":2,"otherId":"0","isLook":1,"status":1,"nameOne":"拍照"}]}}""",
                     )
                     path == "/pptSign/stuSignajax" -> MockResponse().setBody("success")
+                    path == "/pptSign/analysis" || path == "/pptSign/analysis2" -> successfulAnalysisResponse(req)!!
                     path.endsWith("/joined_chatgroups") -> {
                         val rows = (1..200).joinToString(",") { id -> """{"id":"same-$id","name":"G$id"}""" }
                         MockResponse().setBody("""{"data":[$rows]}""")

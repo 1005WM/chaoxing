@@ -222,6 +222,10 @@ class AiStudyUiTest {
                 capture("follow")
                 click("第 3 章 栈和队列")
                 waitFor("建议答案")
+                // 解析可能在屏幕下方，滑动后再检查，避免依赖模拟器的屏幕高度。
+                val screen = app.resources.displayMetrics
+                val swipe = automation.executeShellCommand("input swipe ${screen.widthPixels / 2} ${screen.heightPixels * 3 / 4} ${screen.widthPixels / 2} ${screen.heightPixels / 3} 300")
+                android.os.ParcelFileDescriptor.AutoCloseInputStream(swipe).use { it.readBytes() }
                 waitFor("队列从队尾入队")
                 capture("answer")
                 scenario.onActivity { activity ->

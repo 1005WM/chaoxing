@@ -5,11 +5,62 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.buffer
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import kotlinx.serialization.json.*
 
 class AiAnswerServiceTest {
+    @Test
+    fun preservesTransportCausesAndDoesNotRetryCertificateOrConfigurationFailures() = runBlocking {
+        val failures = listOf(
+            java.net.SocketTimeoutException("read timed out") to true,
+            java.io.InterruptedIOException("timeout") to true,
+            java.net.ConnectException("refused") to true,
+            java.io.EOFException("connection closed") to true,
+            javax.net.ssl.SSLHandshakeException("invalid certificate") to false,
+            java.net.ProtocolException("invalid protocol") to false,
+        )
+        for ((cause, expected) in failures) {
+            val http = OkHttpClient.Builder().addInterceptor { throw cause }.build()
+            val error = runCatching { AiAnswerService(http).answer("https://model.example/v1", "key", "model", question) }.exceptionOrNull()
+            assertTrue(error is AiRequestException)
+            assertEquals(expected, (error as AiRequestException).unresponsive)
+            assertSame(cause, error.cause)
+        }
+    }
+
+    @Test
+    fun onlyTimeoutHttpResponsesQualifyForUnresponsiveRetry() = runBlocking {
+        for (code in listOf(408, 504, 400, 401, 403, 429, 500)) {
+            val http = OkHttpClient.Builder().addInterceptor { chain ->
+                Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(code).message("Error")
+                    .body("{}".toResponseBody()).build()
+            }.build()
+            val error = runCatching { AiAnswerService(http).answer("https://model.example/v1", "key", "model", question) }.exceptionOrNull()
+            assertTrue(error is AiRequestException)
+            assertEquals(code == 408 || code == 504, (error as AiRequestException).unresponsive)
+        }
+    }
+
+    @Test
+    fun timeoutWhileReadingResponseBodyAlsoQualifies() = runBlocking {
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val body = object : okhttp3.ResponseBody() {
+                override fun contentType(): okhttp3.MediaType? = null
+                override fun contentLength() = -1L
+                override fun source(): okio.BufferedSource = object : okio.Source {
+                    override fun read(sink: okio.Buffer, byteCount: Long): Long = throw java.net.SocketTimeoutException("body timeout")
+                    override fun timeout() = okio.Timeout.NONE
+                    override fun close() { }
+                }.buffer()
+            }
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK").body(body).build()
+        }.build()
+        val error = runCatching { AiAnswerService(http).answer("https://model.example/v1", "key", "model", question) }.exceptionOrNull()
+        assertTrue(error is AiRequestException && error.unresponsive)
+    }
+
     @Test
     fun mapsJudgmentWordsToTheActualOptionOrder() = runBlocking {
         val http = OkHttpClient.Builder().addInterceptor { chain ->

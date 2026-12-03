@@ -6,6 +6,8 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>位置坐标拾取</title>
+  <link rel="stylesheet" href="leaflet/leaflet.css" onerror="window.leafletStyleFailed=true" />
+  <script src="leaflet/leaflet.js"></script>
   <style>
     :root {
       --bg: #f6f7f4;
@@ -47,6 +49,19 @@
       width: 100%;
       height: 100%;
       background: var(--bg);
+    }
+
+    #center-pin {
+      display: none;
+      position: absolute;
+      z-index: 1000;
+      left: 50%;
+      top: 50%;
+      width: 22px;
+      height: 26px;
+      margin-left: -11px;
+      margin-top: -24px;
+      pointer-events: none;
     }
 
     #map .leaflet-bar a,
@@ -137,6 +152,7 @@
 </head>
 <body>
   <div id="map"></div>
+  <div id="center-pin" class="cx-map-pin"></div>
   <div id="fallback-wrap">
     <canvas id="fallback-canvas"></canvas>
     <div class="fallback-controls">
@@ -159,7 +175,8 @@
         fallbackCenterLon: 116.4074,
         fallbackZoom: 16,
         readyNotified: false,
-        errorNotified: false
+        errorNotified: false,
+        centerSelection: false
       };
 
       let leafletMap = null;
@@ -167,6 +184,29 @@
       let leafletFence = null;
       let tileLoadCount = 0;
       let tileErrorCount = 0;
+      let tileLayer = null;
+      let mapGeneration = 0;
+      let settingView = false;
+
+      function notifyMapEvent(name) {
+        const b = bridge();
+        if (b && typeof b[name] === "function") {
+          try { b[name](); } catch (_) {}
+        }
+      }
+
+      function showLeaflet() {
+        state.mode = "leaflet";
+        document.getElementById("map").style.display = "block";
+        document.getElementById("fallback-wrap").style.display = "none";
+        document.getElementById("center-pin").style.display = state.centerSelection ? "block" : "none";
+      }
+
+      function setView(lat, lon, zoom) {
+        settingView = true;
+        try { leafletMap.setView([lat, lon], zoom, { animate: false }); }
+        finally { settingView = false; }
+      }
 
       function isFiniteCoord(lat, lon) {
         return Number.isFinite(lat) &&
@@ -218,6 +258,10 @@
 
       function applyLeafletMarker(lat, lon, title, recenter) {
         if (!leafletMap || typeof L === "undefined") return;
+        if (state.centerSelection) {
+          if (recenter) setView(lat, lon, Math.max(leafletMap.getZoom(), 16));
+          return;
+        }
         const safeTitle = (typeof title === "string" && title.trim().length > 0)
           ? title.trim()
           : "签到位置";
@@ -243,7 +287,7 @@
           }
         }
         if (recenter) {
-          leafletMap.setView([lat, lon], Math.max(leafletMap.getZoom(), 16), { animate: false });
+          setView(lat, lon, Math.max(leafletMap.getZoom(), 16));
         }
       }
 
@@ -425,8 +469,8 @@
           ctx.stroke();
         }
 
-        const markerLat = state.hasMarker ? state.lat : state.fallbackCenterLat;
-        const markerLon = state.hasMarker ? state.lon : state.fallbackCenterLon;
+        const markerLat = state.centerSelection ? state.fallbackCenterLat : (state.hasMarker ? state.lat : state.fallbackCenterLat);
+        const markerLon = state.centerSelection ? state.fallbackCenterLon : (state.hasMarker ? state.lon : state.fallbackCenterLon);
         const mPt = latLonToCanvasPx(markerLat, markerLon, width, height);
 
         ctx.beginPath();
@@ -445,7 +489,7 @@
         ctx.restore();
 
         if (readout) {
-          readout.textContent = "离线网格 · " + markerLat.toFixed(5) + ", " + markerLon.toFixed(5);
+          readout.textContent = "离线网格  " + markerLat.toFixed(5) + ", " + markerLon.toFixed(5);
         }
       }
 
@@ -515,7 +559,7 @@
             const markerLon = state.hasMarker ? state.lon : state.fallbackCenterLon;
             const mPt = latLonToCanvasPx(markerLat, markerLon, rect.width, rect.height);
             const dist = Math.hypot(x - mPt.x, y - mPt.y);
-            if (dist <= 26) {
+            if (!state.centerSelection && dist <= 26) {
               isDraggingMarker = true;
               isPanning = false;
               dragOriginLat = state.lat;
@@ -595,7 +639,18 @@
             const rect = canvas.getBoundingClientRect();
             const x = e.clientX - rect.left;
             const y = e.clientY - rect.top;
-            if (!wasMoved) {
+            if (state.centerSelection) {
+              if (!wasMoved) {
+                const coord = canvasPxToLatLon(x, y, rect.width, rect.height);
+                state.fallbackCenterLat = coord.lat;
+                state.fallbackCenterLon = coord.lon;
+              }
+              state.lat = state.fallbackCenterLat;
+              state.lon = state.fallbackCenterLon;
+              state.hasMarker = true;
+              renderFallback();
+              notifyCoordinateSelected(state.lat, state.lon);
+            } else if (!wasMoved) {
               const coord = canvasPxToLatLon(x, y, rect.width, rect.height);
               state.lat = coord.lat;
               state.lon = coord.lon;
@@ -663,107 +718,126 @@
         const wrapEl = document.getElementById("fallback-wrap");
         if (mapEl) mapEl.style.display = "none";
         if (wrapEl) wrapEl.style.display = "block";
+        document.getElementById("center-pin").style.display = "none";
         setupFallbackEvents();
         renderFallback();
-        if (reason && !state.errorNotified) {
+        if (reason) {
           state.errorNotified = true;
           notifyError(reason);
         }
         notifyReady();
       };
 
-      window.initLeafletMap = function () {
-        if (state.mode === "fallback") return;
+      function watchTiles() {
         clearLoadTimeout();
-        if (typeof L === "undefined") {
-          window.activateFallback("地图脚本未就绪，已切换离线坐标网格");
+        tileLoadCount = 0;
+        tileErrorCount = 0;
+        notifyMapEvent("onMapLoading");
+        loadTimeoutId = setTimeout(function () {
+          loadTimeoutId = null;
+          if (tileLoadCount === 0) {
+            window.activateFallback("在线地图加载超时，已切换坐标网格");
+          } else {
+            notifyError("部分底图加载超时，可重新加载");
+          }
+        }, 8000);
+      }
+
+      window.setCenterSelection = function (enabled) {
+        state.centerSelection = !!enabled;
+        if (state.centerSelection && leafletMarker && leafletMap) {
+          leafletMap.removeLayer(leafletMarker);
+          leafletMarker = null;
+        }
+        if (state.mode === "leaflet") showLeaflet();
+        else if (state.mode === "fallback") renderFallback();
+      };
+
+      window.refreshMapSize = function () {
+        if (leafletMap && state.mode === "leaflet") leafletMap.invalidateSize(false);
+        if (state.mode === "fallback") renderFallback();
+      };
+
+      window.initLeafletMap = function () {
+        clearLoadTimeout();
+        if (typeof L === "undefined" || window.leafletStyleFailed) {
+          window.activateFallback("地图资源加载失败，已切换坐标网格");
           return;
         }
         try {
-          state.mode = "leaflet";
-          const initialLat = state.hasMarker ? state.lat : (state.fence ? state.fence.lat : state.lat);
-          const initialLon = state.hasMarker ? state.lon : (state.fence ? state.fence.lon : state.lon);
-          leafletMap = L.map("map", {
-            zoomControl: true,
-            attributionControl: true
-          }).setView([initialLat, initialLon], 16);
-
-          const tiles = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+          showLeaflet();
+          const generation = ++mapGeneration;
+          const initialLat = state.hasMarker ? state.lat : (state.fence ? state.fence.lat : state.fallbackCenterLat);
+          const initialLon = state.hasMarker ? state.lon : (state.fence ? state.fence.lon : state.fallbackCenterLon);
+          leafletMap = L.map("map", { zoomControl: true, attributionControl: true }).setView([initialLat, initialLon], 16);
+          tileLayer = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
             maxZoom: 19,
-            attribution: "&copy; OpenStreetMap"
+            attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
           });
-          tiles.on("tileload", function () {
+          tileLayer.on("loading", watchTiles);
+          tileLayer.on("tileload", function () {
+            if (generation !== mapGeneration) return;
             tileLoadCount++;
-          });
-          tiles.on("tileerror", function () {
-            tileErrorCount++;
-            if (tileErrorCount >= 4 && tileLoadCount === 0 && !state.errorNotified) {
-              state.errorNotified = true;
-              const mapEl = document.getElementById("map");
-              if (mapEl) mapEl.classList.add("grid-backdrop");
-              notifyError("OSM 地图瓦片不可用，已启用交互网格");
+            if (state.mode === "fallback") {
+              showLeaflet();
+              leafletMap.invalidateSize(false);
+              if (state.hasMarker) applyLeafletMarker(state.lat, state.lon, state.title, true);
+              if (state.fence) applyLeafletFence(state.fence);
             }
+            notifyMapEvent("onMapLoaded");
           });
-          tiles.addTo(leafletMap);
-
+          tileLayer.on("tileerror", function () {
+            if (generation !== mapGeneration) return;
+            tileErrorCount++;
+          });
+          tileLayer.on("load", function () {
+            if (generation !== mapGeneration) return;
+            clearLoadTimeout();
+            if (tileLoadCount === 0) window.activateFallback("在线地图不可用，已切换坐标网格");
+            else if (tileErrorCount > 0) notifyError("部分底图未加载，可重新加载");
+            else notifyMapEvent("onMapLoaded");
+          });
+          tileLayer.addTo(leafletMap);
           leafletMap.on("click", function (e) {
             state.lat = e.latlng.lat;
             state.lon = e.latlng.lng;
             state.hasMarker = true;
-            applyLeafletMarker(e.latlng.lat, e.latlng.lng, state.title, false);
-            notifyCoordinateSelected(e.latlng.lat, e.latlng.lng);
+            applyLeafletMarker(state.lat, state.lon, state.title, state.centerSelection);
+            notifyCoordinateSelected(state.lat, state.lon);
           });
-
-          if (state.fence) {
-            applyLeafletFence(state.fence);
-          }
-          if (state.hasMarker) {
-            applyLeafletMarker(state.lat, state.lon, state.title, true);
-          }
+          leafletMap.on("moveend", function () {
+            if (!state.centerSelection || settingView || state.mode !== "leaflet") return;
+            const center = leafletMap.getCenter();
+            state.lat = state.fallbackCenterLat = center.lat;
+            state.lon = state.fallbackCenterLon = center.lng;
+            state.hasMarker = true;
+            notifyCoordinateSelected(center.lat, center.lng);
+          });
+          if (state.fence) applyLeafletFence(state.fence);
+          if (state.hasMarker) applyLeafletMarker(state.lat, state.lon, state.title, true);
           notifyReady();
-        } catch (err) {
-          window.activateFallback("地图初始化失败，已切换离线坐标网格");
+        } catch (_) {
+          window.activateFallback("地图初始化失败，已切换坐标网格");
         }
       };
 
-      loadTimeoutId = setTimeout(function () {
-        loadTimeoutId = null;
-        if (state.mode === "pending") {
-          window.activateFallback("地图资源加载超时，已切换离线坐标网格");
-        }
-      }, 4500);
-
-      (function loadLeafletAssets() {
-        const head = document.head || document.getElementsByTagName("head")[0];
-        if (head) {
-          const cssLink = document.createElement("link");
-          cssLink.rel = "stylesheet";
-          cssLink.href = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css";
-          cssLink.onload = function () {
-            if (leafletMap && state.mode === "leaflet") {
-              try {
-                leafletMap.invalidateSize(false);
-              } catch (_) {}
-            }
-          };
-          head.appendChild(cssLink);
-        }
-
-        const script = document.createElement("script");
-        script.src = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js";
-        script.async = true;
-        script.onload = function () {
-          if (window.initLeafletMap) {
-            window.initLeafletMap();
-          }
-        };
-        script.onerror = function () {
-          if (window.activateFallback) {
-            window.activateFallback("无法连接地图资源，已切换离线坐标网格");
-          }
-        };
-        (document.body || head || document.documentElement).appendChild(script);
-      })();
+      window.retryMap = function () {
+        clearLoadTimeout();
+        mapGeneration++;
+        if (leafletMap) leafletMap.remove();
+        leafletMap = leafletMarker = leafletFence = tileLayer = null;
+        state.readyNotified = false;
+        state.errorNotified = false;
+        state.mode = "pending";
+        window.initLeafletMap();
+      };
+      window.addEventListener("online", window.retryMap);
+      window.addEventListener("resize", window.refreshMapSize);
+      if (window.ResizeObserver) {
+        new ResizeObserver(window.refreshMapSize).observe(document.getElementById("map"));
+      }
+      window.addEventListener("pagehide", clearLoadTimeout);
+      window.initLeafletMap();
     })();
   </script>
 </body>

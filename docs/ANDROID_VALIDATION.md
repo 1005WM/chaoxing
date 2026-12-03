@@ -76,3 +76,11 @@ Debug APK 已使用 `adb install -r` 安装并启动。取得了模拟器真实�
 - `:core:test` 通过 92 项，包含缺少活动类型、服务端错误文案和独立扫码入口验证。`:app:testDebugUnitTest` 通过 47 项，包含部分结果保留、请求顺序和取消检查。`:app:assembleDebug` 通过。
 - 模拟器 `SimulatedActivityNavigationTest` 通过。通过课程列表打开合成二维码活动，模拟预签到和详情都失败，核对两条错误、重载入口、相机扫码、相册识图和手工输入。重载返回的详情缺活动类型时仍显示扫码面板。已签到与已截止活动只显示对应状态。
 - 测试不提交签到。真实活动的预签到页面格式和扫码后的服务端结果仍需实测。
+
+## v1.6.22 地图、AI 重试与拍照签到
+
+- Android 版本为 1.6.22，构建号为 37。`:core:test` 104 项、`:app:testDebugUnitTest` 61 项全部通过。Debug APK 与测试 APK 构建通过，Lint 无错误。
+- `LocationMapTest` 4 项、`LocationPresetMapTest` 1 项和 `AiRetryTest` 2 项在模拟器通过。覆盖瓦片失败重载、晚到恢复、拖动选点、取消与确认、地点保存、AI 失败分类、答案编辑保留、重复点击及停止后重试。
+- 模拟签到服务覆盖准备失败、照片 ID 复用、环境异常最多补交一次、此前已签、截止和验证码分流。准备失败不会调用照片上传或签到提交。
+- 使用 `apksigner verify --print-certs` 核对本版与 GitHub v1.6.21 APK。两者签名证书 SHA-256 均为 `4849bdcd0b284812d9b38fc4ab22e918131bef7ce4d3ea9b246a839faa2836cb`。本版包名仍为 `com.caochaoxing.android.debug`，模拟器覆盖安装成功。
+- 地图底图仍依赖在线 OSM 瓦片。网络不可用时可操作本地坐标网格。本轮没有执行真实课堂签到、验证码或照片上传，没有验收真机及 Apple 两端。

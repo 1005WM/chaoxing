@@ -4,17 +4,7 @@
 package com.caochaoxing.android.ui.screens.signers
 
 import android.Manifest
-import android.annotation.SuppressLint
 import android.content.pm.PackageManager
-import android.os.Handler
-import android.os.Looper
-import android.view.MotionEvent
-import android.view.ViewGroup
-import android.webkit.JavascriptInterface
-import android.webkit.WebResourceRequest
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -32,8 +22,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -47,7 +37,6 @@ import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -63,7 +52,6 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,12 +65,13 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.caochaoxing.android.location.ExternalMapLauncher
 import com.caochaoxing.android.location.SystemLocationProvider
 import com.caochaoxing.android.state.AndroidAppState
+import com.caochaoxing.android.ui.components.LocationMap
+import com.caochaoxing.android.ui.components.rememberLocationMap
 import com.caochaoxing.android.ui.components.CxFlowRow
 import com.caochaoxing.android.ui.components.CxHairlineDivider
 import com.caochaoxing.android.ui.components.CxIconTile
@@ -106,70 +95,9 @@ import com.caochaoxing.core.service.NominatimPlace
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import org.json.JSONObject
 import java.util.Locale
-import java.util.concurrent.atomic.AtomicBoolean
-
-private const val LEAFLET_ASSET_URL = "file:///android_asset/leaflet_picker.html"
-private const val JS_BRIDGE_NAME = "AndroidLeafletBridge"
 
 private fun formatBd09Coord(value: Double): String = String.format(Locale.US, "%.6f", value)
-
-private class LeafletJsBridge(
-    private val mainHandler: Handler,
-    private val isDisposed: () -> Boolean,
-    private val onMapReady: () -> Unit,
-    private val onCoordinateSelected: (Double, Double) -> Unit,
-    private val onMapError: (String) -> Unit,
-) {
-    @JavascriptInterface
-    fun onMapReady() {
-        mainHandler.post {
-            if (!isDisposed()) {
-                onMapReady.invoke()
-            }
-        }
-    }
-
-    @JavascriptInterface
-    fun onCoordinateSelected(lat: Double, lon: Double) {
-        if (!lat.isFinite() || !lon.isFinite() || lat !in -90.0..90.0 || lon !in -180.0..180.0) {
-            return
-        }
-        mainHandler.post {
-            if (!isDisposed()) {
-                onCoordinateSelected.invoke(lat, lon)
-            }
-        }
-    }
-
-    @JavascriptInterface
-    fun onMapError(message: String?) {
-        val text = message?.trim().takeIf { !it.isNullOrEmpty() } ?: "地图瓦片加载受限"
-        mainHandler.post {
-            if (!isDisposed()) {
-                onMapError.invoke(text)
-            }
-        }
-    }
-}
-
-@Suppress("DEPRECATION")
-private fun configureLeafletWebSettings(settings: WebSettings) {
-    settings.javaScriptEnabled = true
-    settings.allowFileAccess = false
-    settings.allowContentAccess = false
-    settings.allowFileAccessFromFileURLs = false
-    settings.allowUniversalAccessFromFileURLs = false
-    settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-    settings.domStorageEnabled = false
-    settings.javaScriptCanOpenWindowsAutomatically = false
-    settings.setSupportMultipleWindows(false)
-    settings.builtInZoomControls = false
-    settings.displayZoomControls = false
-    settings.loadWithOverviewMode = true
-    settings.useWideViewPort = true
-}
 
 /**
  * Location check-in panel inside [SignWorkspaceScreen] combining Chaoxing BD-09 geofence/presets,
@@ -208,8 +136,6 @@ fun LocationSignPanel(
     var feedbackMessage by remember { mutableStateOf<String?>(null) }
     var feedbackIsError by remember { mutableStateOf(false) }
 
-    var mapReady by remember { mutableStateOf(false) }
-    var mapError by remember { mutableStateOf<String?>(null) }
     var lastBridgeCoords by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     val boundPreset = remember(activity.courseId, uiState.courseLocationBindings) {
@@ -290,120 +216,28 @@ fun LocationSignPanel(
         }
     }
 
-    val mainHandler = remember { Handler(Looper.getMainLooper()) }
-    val disposedFlag = remember { AtomicBoolean(false) }
-
-    val currentOnMapReady by rememberUpdatedState(newValue = {
-        mapReady = true
-    })
-    val currentOnCoordinateSelected by rememberUpdatedState(newValue = { wgsLat: Double, wgsLon: Double ->
+    val map = rememberLocationMap { wgsLat, wgsLon ->
         val bd = CoordinateConverter.wgs84ToBd09(wgsLat, wgsLon)
         val formattedLat = formatBd09Coord(bd.latitude)
         val formattedLon = formatBd09Coord(bd.longitude)
         lastBridgeCoords = formattedLat to formattedLon
         latitudeText = formattedLat
         longitudeText = formattedLon
-        if (address.isBlank()) {
-            address = "地图选点"
-        }
-    })
-    val currentOnMapError by rememberUpdatedState(newValue = { msg: String ->
-        mapError = msg
-    })
-
-    @SuppressLint("ClickableViewAccessibility", "SetJavaScriptEnabled")
-    val webView = remember(context) {
-        WebView(context).apply {
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            )
-            configureLeafletWebSettings(settings)
-            webViewClient = object : WebViewClient() {
-                override fun shouldOverrideUrlLoading(
-                    view: WebView?,
-                    request: WebResourceRequest?,
-                ): Boolean {
-                    val url = request?.url?.toString().orEmpty()
-                    return url != LEAFLET_ASSET_URL
-                }
-            }
-            addJavascriptInterface(
-                LeafletJsBridge(
-                    mainHandler = mainHandler,
-                    isDisposed = { disposedFlag.get() },
-                    onMapReady = { currentOnMapReady() },
-                    onCoordinateSelected = { lat, lon -> currentOnCoordinateSelected(lat, lon) },
-                    onMapError = { msg -> currentOnMapError(msg) },
-                ),
-                JS_BRIDGE_NAME,
-            )
-            setOnTouchListener { v, event ->
-                when (event.actionMasked) {
-                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
-                        v.parent?.requestDisallowInterceptTouchEvent(true)
-                    }
-
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        v.parent?.requestDisallowInterceptTouchEvent(false)
-                    }
-                }
-                false
-            }
-            loadUrl(LEAFLET_ASSET_URL)
-        }
+        if (address.isBlank()) address = "地图选点"
     }
 
-    DisposableEffect(webView) {
-        onDispose {
-            disposedFlag.set(true)
-            mainHandler.removeCallbacksAndMessages(null)
-            webView.setOnTouchListener(null)
-            webView.removeJavascriptInterface(JS_BRIDGE_NAME)
-            webView.stopLoading()
-            webView.loadUrl("about:blank")
-            webView.clearHistory()
-            webView.removeAllViews()
-            webView.destroy()
-        }
-    }
-
-    LaunchedEffect(mapReady, parsedCoords) {
-        if (!mapReady || disposedFlag.get()) return@LaunchedEffect
+    LaunchedEffect(map.ready, parsedCoords) {
         val coords = parsedCoords ?: return@LaunchedEffect
-        val trimmedPair = latitudeText.trim() to longitudeText.trim()
-        if (lastBridgeCoords == trimmedPair) {
-            return@LaunchedEffect
+        if (lastBridgeCoords != (latitudeText.trim() to longitudeText.trim())) {
+            map.setMarker(CoordinateConverter.bd09ToWgs84(coords.first, coords.second), address.trim().ifEmpty { "签到位置" })
         }
-        val wgs = CoordinateConverter.bd09ToWgs84(coords.first, coords.second)
-        val title = address.trim().ifEmpty { "签到位置" }
-        val escapedTitle = JSONObject.quote(title)
-            .replace("\u2028", "\\u2028")
-            .replace("\u2029", "\\u2029")
-        webView.evaluateJavascript(
-            "if (window.setMarker) { window.setMarker(${wgs.latitude}, ${wgs.longitude}, $escapedTitle); }",
-            null,
-        )
     }
-
-    LaunchedEffect(mapReady, detail?.targetLocation) {
-        if (!mapReady || disposedFlag.get()) return@LaunchedEffect
+    LaunchedEffect(map.ready, detail?.targetLocation) {
         val target = detail?.targetLocation
-        val tLat = target?.latitude
-        val tLon = target?.longitude
-        if (tLat != null && tLon != null && tLat.isFinite() && tLon.isFinite() && tLat in -90.0..90.0 && tLon in -180.0..180.0) {
-            val wgs = CoordinateConverter.bd09ToWgs84(tLat, tLon)
-            val radius = (target.rangeMeters ?: 100).coerceAtLeast(10)
-            webView.evaluateJavascript(
-                "if (window.setFence) { window.setFence(${wgs.latitude}, ${wgs.longitude}, $radius); }",
-                null,
-            )
-        } else {
-            webView.evaluateJavascript(
-                "if (window.clearFence) { window.clearFence(); }",
-                null,
-            )
-        }
+        val lat = target?.latitude
+        val lon = target?.longitude
+        val valid = lat != null && lon != null && lat.isFinite() && lon.isFinite() && lat in -90.0..90.0 && lon in -180.0..180.0
+        map.setFence(if (valid) CoordinateConverter.bd09ToWgs84(lat!!, lon!!) else null, (target?.rangeMeters ?: 100).coerceAtLeast(10))
     }
 
     fun executeNominatimSearch() {
@@ -776,49 +610,11 @@ fun LocationSignPanel(
             }
         }
 
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(230.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .border(1.dp, CxPalette.border, RoundedCornerShape(12.dp)),
-        ) {
-            AndroidView(
-                factory = { webView },
-                modifier = Modifier.fillMaxSize(),
-            )
-
-            mapError?.let { errorPill ->
-                Surface(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(8.dp),
-                    shape = CircleShape,
-                    color = CxPalette.surface.copy(alpha = 0.94f),
-                    border = BorderStroke(0.8.dp, CxPalette.amber.copy(alpha = 0.45f)),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.WifiOff,
-                            contentDescription = null,
-                            tint = CxPalette.amber,
-                            modifier = Modifier.size(13.dp),
-                        )
-                        Text(
-                            text = errorPill,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = CxPalette.ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-        }
+        LocationMap(
+            controller = map,
+            modifier = Modifier.fillMaxWidth().height(278.dp)
+                .clip(RoundedCornerShape(12.dp)).border(1.dp, CxPalette.border, RoundedCornerShape(12.dp)),
+        )
 
         Row(
             modifier = Modifier.fillMaxWidth(),

@@ -118,6 +118,12 @@ internal fun AiDraftSheet(id: String, title: String, questions: List<AiQuestion>
                         Button(onClick = { controller.generate(id, title, questions) }, enabled = draft?.running != true && readError.isBlank()) { Text("生成答案") }
                         if (draft?.running == true) TextButton(onClick = { controller.cancel(id) }) { Text("停止") }
                     }
+                    if (matchingDraft?.unresponsiveIds?.isNotEmpty() == true) {
+                        OutlinedButton(onClick = { controller.retryUnresponsive(id) }, enabled = !matchingDraft.running,
+                            modifier = Modifier.fillMaxWidth()) {
+                            Text("重试未响应题目（${matchingDraft.unresponsiveIds.size}）")
+                        }
+                    }
                     if (onApplyAll != null) {
                         Button(
                             onClick = {

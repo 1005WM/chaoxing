@@ -131,13 +131,8 @@ object ChaoxingSignExecutor {
         // 用 contains 会把“尚未签到”的活动误判为“当前账号已签到”，进而禁用签到按钮。
         // 缺少上述状态时一律按“未签到”处理，最终是否已签由签到接口给出权威结果。
 
-        try {
-            postAnalysis(endpoints, client, activeId = activity.id)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            // Best-effort telemetry matching Swift `try? await postAnalysis(...)`.
-        }
+        // 这是提交签到前的准备步骤，失败后不能继续当作已就绪。
+        postAnalysis(endpoints, client, activeId = activity.id)
         currentCoroutineContext().ensureActive()
         return ChaoxingSignActivityStatus.READY_TO_SIGN
     }
@@ -169,19 +164,23 @@ object ChaoxingSignExecutor {
             listOf("aid" to activeId.toString()),
         )
         val response1 = client.get(url1)
+        checkPreparationResponse(response1)
         val text = response1.bodyAsString()
-        val match = ANALYSIS_CODE_REGEX.find(text) ?: return
-        val code = match.groupValues.getOrNull(1)?.takeIf { it.isNotEmpty() } ?: return
+        val code = ANALYSIS_CODE_REGEX.find(text)?.groupValues?.getOrNull(1)?.takeIf { it.isNotEmpty() }
+            ?: throw ChaoxingError.ParseFailed("未读取到签到准备参数，请刷新活动后重试")
         val url2 = ChaoxingHttpClient.encodeChaoxingUrl(
             endpoints.analysis2Base,
             listOf("code" to code),
         )
-        try {
-            client.get(url2)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            // Best-effort analysis2 beacon.
+        checkPreparationResponse(client.get(url2))
+    }
+
+    private fun checkPreparationResponse(response: HttpResult) {
+        if (response.statusCode in listOf(401, 403, 302) || isLoginPage(response)) {
+            throw ChaoxingError.SessionExpired()
+        }
+        if (!response.isSuccessful) {
+            throw ChaoxingError.NetworkError(response.statusCode, "签到准备请求失败，请刷新活动后重试")
         }
     }
 
@@ -298,7 +297,19 @@ object ChaoxingSignExecutor {
         if (enc2 != null) {
             items.add("enc2" to enc2)
         }
-        return submitSign(endpoints, client, items)
+        return try {
+            submitSign(endpoints, client, items)
+        } catch (e: ChaoxingError.ServerMessage) {
+            if (objectId.isNullOrBlank() || captchaValidate != null || enc2 != null ||
+                e.message.trimEnd('。') != "签到环境异常，请重新进入签到页"
+            ) throw e
+            // 只恢复服务端明确要求重新进入的照片签到，复用已上传的图片，最多补交一次。
+            when (preSign(endpoints, client, activity)) {
+                ChaoxingSignActivityStatus.ALREADY_SIGNED -> throw ChaoxingError.AlreadySigned()
+                ChaoxingSignActivityStatus.EXPIRED -> throw ChaoxingError.SignExpired()
+                ChaoxingSignActivityStatus.READY_TO_SIGN -> submitSign(endpoints, client, items)
+            }
+        }
     }
 
     suspend fun signLocation(
