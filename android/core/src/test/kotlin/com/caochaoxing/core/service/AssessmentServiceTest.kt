@@ -25,6 +25,40 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 
 class AssessmentServiceTest {
+    @Test
+    fun missingDeadlinesDoNotUseTitlesPublishDatesOrUnlabelledPageDates() {
+        val work = """<dt data="/work/phone/task-work?workId=1"><h3>2025-01-01 09:00 练习</h3>
+            <p>2025-02-02 10:00</p><span>未提供截止时间</span><b>未交</b></dt>"""
+        val exam = """<tr data="/exam/phone/task-exam?examId=2" title="2025-01-01 09:00 测试">
+            <td>2025-01-01 09:00 测试</td><td>未提供截止时间</td><td>未参加</td></tr>"""
+        val items = ChaoxingAssessmentService.parseWorkListHtml(work, "https://mooc1-api.chaoxing.com/workList", course) +
+            ChaoxingAssessmentService.parseExamListHtml(exam, "https://mooc1-api.chaoxing.com/examList", course)
+        assertEquals(2, items.size)
+        items.forEach {
+            assertNull(it.deadlineAtMs)
+            assertNull(it.deadlineText)
+            assertTrue(it.isPending)
+            assertFalse(it.isOverdueAt(System.currentTimeMillis()))
+        }
+        assertNull(ChaoxingAssessmentDeadline.extract("2025-01-01 09:00 2025-02-02 10:00", System.currentTimeMillis(), ZoneId.systemDefault(), false))
+        assertNull(ChaoxingAssessmentDeadline.extract("截止时间：不限 2025-01-01 09:00", System.currentTimeMillis(), ZoneId.systemDefault(), true))
+    }
+
+    @Test
+    fun oldWorksUseDeadlineBeforePublishDateAndKeepUnknownDates() {
+        val zone = ZoneId.of("Asia/Shanghai")
+        val now = LocalDateTime.of(2026, 12, 3, 12, 0).atZone(zone).toInstant().toEpochMilli()
+        val base = ChaoxingAssessmentItem(ChaoxingAssessmentKind.WORK, "作业", statusText = "未交")
+        assertTrue(base.copy(deadlineText = "2026-06-02").isHistoricalWorkAt(now, zone))
+        assertTrue(base.copy(detail = "发布时间：2026-06-02 23:59").isHistoricalWorkAt(now, zone))
+        assertFalse(base.copy(deadlineText = "2026-06-03").isHistoricalWorkAt(now, zone))
+        assertFalse(base.copy(deadlineText = "2026-12-04", detail = "2020-01-01 发布").isHistoricalWorkAt(now, zone))
+        assertFalse(base.isHistoricalWorkAt(now, zone))
+        assertFalse(base.copy(detail = "2026-99-99").isHistoricalWorkAt(now, zone))
+        assertFalse(base.copy(kind = ChaoxingAssessmentKind.EXAM, detail = "2020-01-01").isHistoricalWorkAt(now, zone))
+        assertFalse(base.copy(deadlineAtMs = 0).isOverdueAt(now))
+        assertFalse(base.copy(deadlineAtMs = -1).isOverdueAt(now))
+    }
     private val course = ChaoxingCourse(
         courseName = "高等数学",
         teacherName = "张老师",

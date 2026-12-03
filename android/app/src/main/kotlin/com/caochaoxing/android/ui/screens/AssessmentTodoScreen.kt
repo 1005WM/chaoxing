@@ -203,7 +203,7 @@ internal fun TodoListContent(
         }
     }
     val now = Instant.ofEpochMilli(nowMs).atZone(ZoneId.systemDefault())
-    val pending = remember(state) { state.pendingItems }
+    val pending = remember(state, nowMs) { state.pendingItemsAt(nowMs) }
     val overdueCount = remember(state, nowMs) { state.overdueWorkCount(nowMs) }
     val dueToday = pending.firstOrNull { item ->
         val at = item.deadlineAtMs

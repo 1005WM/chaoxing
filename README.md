@@ -6,7 +6,7 @@
 [![License: AGPL-3.0-only](https://img.shields.io/badge/License-AGPL--3.0--only-orange.svg)](LICENSE)
 ![Platforms](https://img.shields.io/badge/Platforms-macOS%20%7C%20iOS%20%7C%20iPadOS%20%7C%20Android-2ea44f)
 
-> **Android 下载**：[下载 v1.6.22 APK](https://github.com/1005WM/chaoxing/releases/download/v1.6.22/Caochaoxing-v1.6.22-android-universal-debug.apk)，或前往 [GitHub Releases](https://github.com/1005WM/chaoxing/releases/latest) 查看最新版本。支持 Android 8.0 及以上。
+> **Android 下载**：[下载 v1.6.23 APK](https://github.com/1005WM/chaoxing/releases/download/v1.6.23/Caochaoxing-v1.6.23-android-universal-debug.apk)，或前往 [GitHub Releases](https://github.com/1005WM/chaoxing/releases/latest) 查看最新版本。支持 Android 8.0 及以上。
 >
 > **详细使用说明**：[Caochaoxing Android 使用说明](https://blog.0913000.xyz/posts/caochaoxing-android-manual/)，包含登录、AI 答题、刷课、签到、备份与更新等操作。
 
@@ -16,12 +16,12 @@ Caochaoxing 是一个面向 **macOS、iOS / iPadOS 和 Android** 的非官方学
 
 ## Android 安装与升级
 
-- 当前发布版本为 **v1.6.22**，构建号 **37**，安装包标识为 `com.caochaoxing.android.debug`。
-- 从上方链接下载 APK 后安装。本版与 **v1.6.21、v1.6.20、v1.6.19 签名相同**，可直接覆盖安装，保留已有账号和设置。
+- 当前发布版本为 **v1.6.23**，构建号 **38**，安装包标识为 `com.caochaoxing.android.debug`。
+- 从上方链接下载 APK 后安装。本版与 **v1.6.22、v1.6.21、v1.6.20、v1.6.19 签名相同**，可直接覆盖安装，保留已有账号和设置。
 - **v1.6.18 签名不同**。从该版本升级前，请先在设置中导出包含会话的备份，妥善保存，再卸载旧版、安装新版并导入备份。备份包含账号凭据，不要公开分享。
 - 本仓库当前最新版 Release 提供 Android APK、`latest.json` 和 `SHA256SUMS.txt`。Apple 平台请按下方构建说明自行编译。
 
-**v1.6.22 更新**：地图资源随 APK 内置，底图加载失败时可重新加载或使用坐标网格；常用地点新增地图拖动选点。AI 作答新增「重试未响应题目」，保留已有答案和编辑内容。修正拍照签到准备流程，遇到明确的环境异常时最多重新准备并补交一次，复用已上传照片。
+**v1.6.23 更新**：修正章节测验入口与随看课生成答案的发现、补读流程。AI 进度与视频进度一起显示在课程详情「看课」的任务列表，支持停止、继续和失败重试。未提供有效截止时间的作业和考试不再仅凭日期文字判为逾期；待办自动忽略超过六个自然月的作业，优先按截止日期、没有时按发布日期判断，无有效日期的任务保留。
 
 > **代签功能尚未经过大范围测试，实际考勤效果仍待验证。** 如果遇到问题，欢迎在本仓库的 **Issues → New issue** 反馈。请写明设备、版本、操作步骤及预期和实际结果，并隐去账号、Cookie、课堂二维码等个人信息。详见[反馈与贡献](#反馈与贡献)。
 
@@ -55,14 +55,14 @@ Caochaoxing 是一个面向 **macOS、iOS / iPadOS 和 Android** 的非官方学
 
 ## 验证状态
 
-Android 一栏为 v1.6.22 发布验证结果。Apple 平台沿用已有验证记录，本次未重新构建或测试。
+Android 一栏为 v1.6.23 发布验证结果。Apple 平台沿用已有验证记录，本次未重新构建或测试。
 
 新版本分别显示本次请求获接受、此前已签、失败或未确认的数量。旧记录保留原来的合计，并标明可能包含此前已签。客户端收到的回执仍缺少与真实课堂后台考勤记录的核对。
 
 | 环境 | 已验证的范围 |
 | --- | --- |
 | iOS / iPadOS | Xcode 26.3 完成通用模拟器 Release 编译、链接及资源打包，并在全新的 iPhone 17 模拟器启动至登录页。此前的授权账号登录及课程、活动读取见 [iOS 验证记录](docs/VALIDATION.md)。 |
-| Android | `:core` 104 项和 `:app` 61 项单元测试通过，APK 构建通过，Lint 无错误。7 项模拟器测试通过，覆盖地图失败与恢复、拖动选点、地点表单和 AI 批量重试。本版已核对 APK 签名和覆盖安装；尚未进行真机及真实课堂回归。[本版验证记录](docs/ANDROID_VALIDATION.md#v1622-地图ai-重试与拍照签到)、[此前的授权账号验证](docs/ANDROID_UI_VALIDATION.md)。 |
+| Android | `:core` 108 项和 `:app` 63 项单元测试通过，APK 构建通过，Lint 无错误。7 项相关模拟器测试通过，覆盖课程详情 AI/视频进度、停止与继续、章节补读、课程隔离和待办日期规则。本版已核对 APK 签名和覆盖安装；尚未进行真机及真实课程回归。[本版验证记录](docs/ANDROID_VALIDATION.md#v1623-章节-ai-进度与待办日期)、[此前的授权账号验证](docs/ANDROID_UI_VALIDATION.md)。 |
 | macOS / Swift Package | 122 项 Swift 测试通过，覆盖共享库、iOS 状态控制器和 macOS 账号操作。macOS Release 可执行文件构建及本地签名校验通过。回放测试使用模拟响应，本轮未核对线上学习记录。[macOS 回归测试](Tests/CaochaoxingMacTests/MacAppStateRegressionTests.swift) |
 
 欢迎在自己的设备上试用，并通过 GitHub Issues 反馈成功或失败的结果。如果希望验证提交后的记录，请使用由教师或管理员明确授权、与正式考勤隔离的测试班级和测试账号，并请组织者核对后台记录。
@@ -86,7 +86,7 @@ Android 一栏为 v1.6.22 发布验证结果。Apple 平台沿用已有验证记
   - 拍照防重复处理（Android `AndroidImageObfuscator` 支持 EXIF 方向归一化、微裁切与缩放、稀疏像素扰动及 JPEG `COM` 注释块写入）。
 - **滑块验证**：三端统一使用本地像素边缘梯度匹配自动识别（纯代码计算，不使用 ONNX 推理），自动识别失败时回退手动滑块弹窗，并支持多账号并发验证排队。
 - **作业与考试（本 fork，仅 Android）**：展示服务端状态、截止时间、剩余时间和未完成数量，提供按课程分组的待办清单。条目使用当前会话在应用内 WebView 打开，可在有可用链接时切换电脑版 / 手机版。右上角最右侧按钮用于刷新当前网页，加载中或报错后也可点击。列表读取不会提交作业，答案回填后仍需自行核对并在网页操作。
-- **AI 答题（本 fork，仅 Android）**：识别作业或章节测验的题干、选项、题图和公式，生成建议答案与解答思路。支持编辑、复制和回填；含公式的解析按正文实际高度显示。超时或连接失败后，可一键重试未响应题目，保留已有答案与编辑内容，并支持中途停止。需要自行配置兼容 Chat Completions 的 HTTPS 接口、API Key 和模型，题目及题图会发送到所配置的模型服务。
+- **AI 答题（本 fork，仅 Android）**：识别作业或章节测验的题干、选项、题图和公式，生成建议答案与解答思路。支持编辑、复制和回填；含公式的解析按正文实际高度显示。随看课生成答案时，在课程详情「看课」的任务列表显示当前题号和进度，支持停止与继续。超时或连接失败后，可一键重试未响应题目，保留已有答案与编辑内容，并支持中途停止。需要自行配置兼容 Chat Completions 的 HTTPS 接口、API Key 和模型，题目及题图会发送到所配置的模型服务。
 - **首次介绍与欢迎弹窗（本 fork，仅 Android）**：首次启动依次介绍 App、AI 答题、刷课和签到。完成或跳过后不再显示四页介绍。欢迎弹窗另行提供功能简介、使用说明和「以后不再提醒」选项，支持深色模式和大字体。
 - **应用更新（Android）**：从本仓库 GitHub Releases 检查新版本，显示下载进度，并在安装前检查包名、签名、版本和文件摘要。
 - **数据安全与备份**：

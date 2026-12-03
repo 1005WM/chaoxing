@@ -328,7 +328,7 @@ object ChaoxingAssessmentService {
             if (title.isBlank()) return@mapNotNull null
 
             val deadline = ChaoxingAssessmentDeadline.extract(
-                raw = "$attributes $inner",
+                raw = "${attributes.replace(Regex("""\btitle\s*=\s*["'][^"']*["']""", RegexOption.IGNORE_CASE), "")} ${cells.getOrNull(1).orEmpty()}",
                 nowMs = nowMs,
                 zone = zone,
                 allowSingleUnkeyed = true,
@@ -466,7 +466,7 @@ internal data class ChaoxingAssessmentDeadlineInfo(
  * - 命中「截止 / 结束 / 到期 / 有效期」等关键词的时间优先；
  * - 带「发布 / 创建 / 布置」的时间视为发布时间，排除；
  * - 形如 `2026-11-27 09:00-11:00` 的区间取结束时间；
- * - 没有关键词时，作业要求至少两个时间（发布 + 截止）才采信，考试允许单个。
+ * - 作业只采信明确的截止标记；考试时间栏允许单个时间或时间区间。
  *
  * 只解析页面真实提供的时分；只有日期时返回 `atMs = null`，绝不臆造时间。
  */
@@ -482,8 +482,9 @@ internal object ChaoxingAssessmentDeadline {
     )
     private val DATE_ONLY = Regex("""(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*日?""")
     private val RANGE_TAIL = Regex("""^\s*[-~—–至到]\s*(\d{1,2})\s*[:：]\s*(\d{2})""")
-    private val DEADLINE_MARKERS = listOf("截止", "结束", "到期", "有效期", "最后", "endtime", "deadline")
-    private val PUBLISH_MARKERS = listOf("发布", "创建", "布置", "starttime")
+    private val DEADLINE_MARKERS = listOf("截止", "结束", "到期", "有效期", "endtime", "deadline")
+    private val PUBLISH_MARKERS = listOf("发布", "创建", "布置", "开始", "starttime")
+    private val NO_DEADLINE = Regex("""(?:无|未提供|未设置|未指定|暂无).{0,4}(?:截止|结束|到期)|(?:截止|结束|到期)(?:时间|日期)?\s*[:：]?\s*(?:不限|无限制|未设置|未提供|无|暂无|待定)""")
 
     private data class Candidate(
         val atMs: Long,
@@ -527,7 +528,7 @@ internal object ChaoxingAssessmentDeadline {
                 atMs = LocalDateTime.of(date, time).atZone(zone).toInstant().toEpochMilli(),
                 text = "$date $time",
                 keyworded = DEADLINE_MARKERS.any(window::contains),
-                publishLike = PUBLISH_MARKERS.any(window::contains),
+                publishLike = PUBLISH_MARKERS.any(window::contains) || NO_DEADLINE.containsMatchIn(window),
             )
         }
 
@@ -552,7 +553,7 @@ internal object ChaoxingAssessmentDeadline {
                     atMs = epoch,
                     text = "$date $time",
                     keyworded = DEADLINE_MARKERS.any(window::contains),
-                    publishLike = PUBLISH_MARKERS.any(window::contains),
+                    publishLike = PUBLISH_MARKERS.any(window::contains) || NO_DEADLINE.containsMatchIn(window),
                 )
             }
         }
@@ -561,14 +562,14 @@ internal object ChaoxingAssessmentDeadline {
             // 只有日期、没有时分：仅在明确是「截止」且有别于发布信息时采用。
             DATE_ONLY.findAll(text).lastOrNull { match ->
                 val window = window(text, match.range.first, match.range.last)
-                DEADLINE_MARKERS.any(window::contains) && PUBLISH_MARKERS.none(window::contains)
+                DEADLINE_MARKERS.any(window::contains) && PUBLISH_MARKERS.none(window::contains) && !NO_DEADLINE.containsMatchIn(window)
             }?.let { return ChaoxingAssessmentDeadlineInfo(it.value, null) }
             return null
         }
 
         val usable = candidates.filterNot { it.publishLike }
         val chosen = usable.lastOrNull { it.keyworded }
-            ?: usable.lastOrNull()?.takeIf { allowSingleUnkeyed || usable.size >= 2 }
+            ?: usable.lastOrNull()?.takeIf { allowSingleUnkeyed }
             ?: return null
         return ChaoxingAssessmentDeadlineInfo(chosen.text, chosen.atMs)
     }

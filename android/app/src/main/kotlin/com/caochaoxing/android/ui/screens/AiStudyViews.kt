@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.dp
 import com.caochaoxing.android.CaochaoxingApp
 import com.caochaoxing.android.state.*
 import com.caochaoxing.android.ui.theme.CxPalette
+import com.caochaoxing.core.model.ChaoxingCourse
 import com.caochaoxing.core.service.AiQuestion
 import com.caochaoxing.core.service.AiAnswer
 import kotlinx.coroutines.CancellationException
@@ -196,25 +197,33 @@ internal fun AiAnswerContent(answer: AiAnswer, onCopy: (String) -> Unit, onApply
 }
 
 @Composable
-internal fun AiFollowStudyCard() {
-    val controller = CaochaoxingApp.from(LocalContext.current).aiStudyController
+internal fun AiFollowStudyCard(course: ChaoxingCourse? = null) {
+    val app = CaochaoxingApp.from(LocalContext.current)
+    val controller = app.aiStudyController
     val config by controller.config.collectAsState()
     val drafts by controller.drafts.collectAsState()
-    var selected by remember { mutableStateOf<String?>(null) }
+    val studyState by app.courseStudyController.uiState.collectAsState()
+    val tasks = drafts.filterValues { it.courseKey != null && (course == null || studyState.watchAllCoursesAutomatically || it.courseKey == course.id) }
     var message by remember { mutableStateOf("") }
+    LaunchedEffect(config, studyState.isWatching, course?.id) {
+        if (config.followStudy && studyState.isWatching) {
+            val courseKey = course?.id?.takeUnless { studyState.watchAllCoursesAutomatically }
+            app.courseStudyController.enqueueLoadedQuizzes(courseKey)
+            controller.resumeFollowing(courseKey)
+        }
+    }
     Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("随看课生成答案", Modifier.weight(1f))
             Switch(config.followStudy, { enabled ->
-                try { controller.save(config.copy(followStudy = enabled)); if (!enabled) controller.stopFollowing() }
+                try { controller.save(config.copy(followStudy = enabled)) }
                 catch (e: Exception) { message = e.message ?: "保存失败" }
             })
         }
         if (message.isNotBlank()) Text(message)
         AiSettingsCard()
-        drafts.forEach { (id, draft) ->
-            TextButton(onClick = { selected = id }) { Text("${draft.title}  ${draft.answers.size}/${draft.questions.size}  ${draft.message}") }
+        if (config.followStudy && tasks.isEmpty()) {
+            Text(if (studyState.isWatching) "等待发现未完成测验" else "开始看课后将在下方任务列表显示进度", color = CxPalette.inkSecondary)
         }
     }
-    selected?.let { id -> AiDraftSheet(id, drafts[id]?.title ?: "章节测验", null, onDismiss = { selected = null }) }
 }

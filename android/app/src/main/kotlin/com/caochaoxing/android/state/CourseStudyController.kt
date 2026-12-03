@@ -6,6 +6,7 @@ package com.caochaoxing.android.state
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import com.caochaoxing.core.model.ChaoxingChapterAttachment
+import com.caochaoxing.core.model.ChaoxingAttachmentKind
 import com.caochaoxing.core.model.ChaoxingChapterContent
 import com.caochaoxing.core.model.ChaoxingChapterNode
 import com.caochaoxing.core.model.ChaoxingCourse
@@ -459,6 +460,7 @@ class CourseStudyController(
                         loadingChapterKeys = state.loadingChapterKeys - key,
                     )
                 }
+                if (_uiState.value.isWatching) discoverQuizzes(content)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -466,6 +468,23 @@ class CourseStudyController(
                 _uiState.update { it.copy(loadingChapterKeys = it.loadingChapterKeys - key) }
                 appendLog("「${chapter.title}」任务点读取失败：${e.message ?: "未知错误"}", isError = true)
             }
+        }
+    }
+
+    fun enqueueLoadedQuizzes(courseKey: String? = null) {
+        if (!_uiState.value.isWatching) return
+        _uiState.value.contentByChapterKey.values.forEach { content ->
+            discoverQuizzes(content, courseKey = courseKey)
+        }
+    }
+
+    private fun discoverQuizzes(content: ChaoxingChapterContent, retryAfterVideo: Boolean = false, courseKey: String? = null) {
+        content.otherAttachments.filter { it.kind == ChaoxingAttachmentKind.QUIZ }.forEach { attachment ->
+            val key = "${attachment.courseId}_${attachment.classId}"
+            if (courseKey != null && key != courseKey) return@forEach
+            val chapter = _uiState.value.chaptersByCourse[key]?.chapters?.find { it.id == attachment.chapterId }
+            val named = chapter?.title?.takeIf { it.isNotBlank() }?.let { attachment.copy(name = "$it ${attachment.name}") } ?: attachment
+            onQuizDiscovered?.invoke(named, retryAfterVideo)
         }
     }
 
@@ -541,6 +560,7 @@ class CourseStudyController(
                     activeWorkers = emptyList(),
                 )
             }
+            enqueueLoadedQuizzes(course.id)
             appendLog("开始视频任务：${video.name}（${formatRate(video.allowedMaxRate)}）")
 
             val effectiveConcurrency = AtomicInteger(1)
@@ -613,6 +633,7 @@ class CourseStudyController(
                     activeWorkers = emptyList(),
                 )
             }
+            enqueueLoadedQuizzes(course.id)
             appendLog("开始直播回放任务：${live.title}（zhibo.chaoxing.com 每 30s 心跳）")
 
             val effectiveConcurrency = AtomicInteger(1)
@@ -802,8 +823,7 @@ class CourseStudyController(
                                             }
 
                                             // 1. Enqueue unpassed videos/audios FIRST so workers begin immediately.
-                                            content.otherAttachments.filter { it.kind == com.caochaoxing.core.model.ChaoxingAttachmentKind.QUIZ }
-                                                .forEach { onQuizDiscovered?.invoke(it, false) }
+                                            discoverQuizzes(content)
                                             for (video in content.videos) {
                                                 if (!video.isPassed && video.isReportableTask && handledTaskIds.add(video.id)) {
                                                     queuedCountInPass.incrementAndGet()
@@ -1741,9 +1761,7 @@ class CourseStudyController(
                 },
             )
         }
-        _uiState.value.contentByChapterKey[chapterKey]?.otherAttachments.orEmpty()
-            .filter { it.kind == com.caochaoxing.core.model.ChaoxingAttachmentKind.QUIZ }
-            .forEach { onQuizDiscovered?.invoke(it, true) }
+        _uiState.value.contentByChapterKey[chapterKey]?.let { discoverQuizzes(it, retryAfterVideo = true) }
     }
 
     private fun markAttachmentPassed(

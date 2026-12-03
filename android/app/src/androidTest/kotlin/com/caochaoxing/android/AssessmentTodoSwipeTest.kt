@@ -44,6 +44,43 @@ import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(AndroidJUnit4::class)
 class AssessmentTodoSwipeTest {
+    @Test fun missingDeadlinesStayPendingAndHistoricalHomeworkIsHidden() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val automation = instrumentation.uiAutomation
+        val course = ChaoxingCourse("测试课程", "教师", 21, 22, "")
+        val work = ChaoxingAssessmentItem(ChaoxingAssessmentKind.WORK, "无截止作业", "未交",
+            courseId = 21, classId = 22, courseName = course.courseName)
+        val oldDate = java.time.LocalDate.now().minusMonths(7)
+        val oldDeadline = work.copy(title = "旧截止作业", deadlineAtMs = oldDate.atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli())
+        val oldPublish = work.copy(title = "旧发布作业", detail = "发布时间：$oldDate")
+        val exam = work.copy(kind = ChaoxingAssessmentKind.EXAM, title = "无截止考试", statusText = "未参加")
+        val state = com.caochaoxing.android.state.AssessmentOverviewState(summaries = mapOf(course.id to
+            ChaoxingAssessmentSummary(works = listOf(oldDeadline, oldPublish, work), exams = listOf(exam))))
+        fun nodes(node: AccessibilityNodeInfo?): Sequence<AccessibilityNodeInfo> = sequence {
+            if (node != null) { yield(node); for (i in 0 until node.childCount) yieldAll(nodes(node.getChild(i))) }
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent { CaochaoxingTheme {
+                Column(Modifier.fillMaxSize().systemBarsPadding().padding(top = 12.dp)) {
+                    TodoListContent(state, onCourseClick = {}, onOpenWeb = {}, onMarkCompleted = {}, courses = listOf(course))
+                }
+            } } }
+            val until = SystemClock.uptimeMillis() + 8_000
+            while (SystemClock.uptimeMillis() < until && nodes(automation.rootInActiveWindow).none { it.text?.toString() == "无截止考试" }) SystemClock.sleep(100)
+            val texts = nodes(automation.rootInActiveWindow).mapNotNull { it.text?.toString() }.toList()
+            assertTrue(texts.contains("2 项待处理 / 0 项逾期"))
+            assertTrue(texts.contains("无截止作业"))
+            assertTrue(texts.contains("无截止考试"))
+            assertEquals(2, texts.count { it == "未提供截止时间" })
+            assertFalse(texts.any { it == "旧截止作业" || it == "旧发布作业" })
+            val screenshot = checkNotNull(automation.takeScreenshot())
+            File(instrumentation.targetContext.cacheDir, "todo-date-filter.png").outputStream().use {
+                screenshot.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+            }
+            screenshot.recycle()
+        }
+    }
+
     @Test fun leftSwipeCompletesWorkPersistsAndSupportsUndoWithoutOpeningWeb() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext

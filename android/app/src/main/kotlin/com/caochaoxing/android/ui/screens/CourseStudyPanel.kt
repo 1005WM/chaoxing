@@ -68,6 +68,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.caochaoxing.android.state.AndroidBatchWatchWorker
+import com.caochaoxing.android.state.AiDraft
+import com.caochaoxing.android.state.AiStudyController
 import com.caochaoxing.android.state.CourseStudyController
 import com.caochaoxing.android.state.CourseStudyUiState
 import com.caochaoxing.android.state.StudyLogEntry
@@ -128,6 +130,8 @@ fun LazyListScope.courseStudyItems(
     allCourses: List<ChaoxingCourse>,
     studyState: CourseStudyUiState,
     controller: CourseStudyController,
+    aiController: AiStudyController,
+    aiDrafts: Map<String, AiDraft>,
     expandedChapterKeys: Set<String>,
     onToggleChapter: (ChaoxingChapterNode) -> Unit,
     showLogs: Boolean,
@@ -142,9 +146,13 @@ fun LazyListScope.courseStudyItems(
     } else {
         chapters
     }
+    val aiTasks = aiDrafts.filterValues { it.courseKey != null &&
+        (studyState.watchAllCoursesAutomatically || it.courseKey == course.id) }
+        .toList().sortedByDescending { it.second.running }
+    val runningAiCount = aiTasks.count { it.second.running }
 
     // 1. Legal Multi-Way Simultaneous Watch Control Card
-    item(key = "ai_follow_study") { AiFollowStudyCard() }
+    item(key = "ai_follow_study") { AiFollowStudyCard(course) }
     item(key = "study_control_card") {
         StudyControlCard(
             course = course,
@@ -154,14 +162,18 @@ fun LazyListScope.courseStudyItems(
         )
     }
 
-    // 2. Active Watch Workers
-    if (studyState.activeWorkers.isNotEmpty()) {
+    // 2. Video and AI task progress share this list, including AI-only runs.
+    if (studyState.activeWorkers.isNotEmpty() || aiTasks.isNotEmpty()) {
         item(key = "study_workers_header") {
             CxSectionHeader(
-                title = "进行中的任务",
-                trailing = "${studyState.activeWorkers.size} 路进行中",
+                title = if (studyState.activeWorkers.isNotEmpty() || runningAiCount > 0) "进行中的任务" else "AI 任务进度",
+                trailing = if (studyState.activeWorkers.isEmpty() && runningAiCount == 0) "${aiTasks.size} 项"
+                    else "${studyState.activeWorkers.size} 视频 / $runningAiCount AI",
                 modifier = Modifier.padding(top = 14.dp, bottom = 6.dp),
             )
+        }
+        items(items = aiTasks, key = { "ai_worker_${it.first}" }) { (id, draft) ->
+            AiWorkerCard(id, draft, aiController, modifier = Modifier.padding(bottom = 8.dp))
         }
         items(
             items = studyState.activeWorkers,
@@ -547,6 +559,47 @@ private fun StudyControlCard(
                         CxBadge("跳过 ${studyState.skippedCount}", CxTone.AMBER, monospaced = true)
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AiWorkerCard(id: String, draft: AiDraft, controller: AiStudyController, modifier: Modifier = Modifier) {
+    val progress = if (draft.targetCount > 0) (draft.processedCount.toFloat() / draft.targetCount).coerceIn(0f, 1f) else 0f
+    CxSurfaceCard(modifier = modifier.fillMaxWidth(), contentPadding = PaddingValues(14.dp), showBorder = true) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            CxIconTile(Icons.Rounded.Quiz, CxTone.SAGE)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(draft.title, style = CxTypography.headline, color = CxPalette.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(draft.message, style = MaterialTheme.typography.bodySmall, color = CxPalette.inkSecondary)
+                CxBadge("AI 答题", CxTone.SAGE)
+            }
+            if (draft.running) TextButton(onClick = { controller.cancel(id) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+                Icon(Icons.Rounded.Stop, null, Modifier.size(16.dp), tint = CxPalette.inkSecondary)
+                Text("停止生成", style = MaterialTheme.typography.labelMedium, color = CxPalette.inkSecondary)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        val bar = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp))
+        if (draft.running && draft.targetCount == 0) LinearProgressIndicator(modifier = bar, color = CxPalette.accent, trackColor = CxPalette.surfaceSecondary)
+        else LinearProgressIndicator(progress = { progress }, modifier = bar, color = CxPalette.accent,
+            trackColor = CxPalette.surfaceSecondary, strokeCap = StrokeCap.Round)
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text(if (draft.targetCount > 0) "已处理 ${draft.processedCount}/${draft.targetCount} 题" else "任务进度 题目待识别",
+                style = CxTypography.mono(12.sp), color = CxPalette.inkSecondary)
+            if (draft.targetCount > 0) Text("${(progress * 100).toInt()}%", style = CxTypography.mono(12.sp), color = CxPalette.accent)
+        }
+        if (draft.questions.isNotEmpty() && (!draft.running || draft.errors.isNotEmpty())) {
+            Text("已生成 ${draft.answers.size} 题，失败 ${draft.errors.size} 题", style = MaterialTheme.typography.bodySmall, color = CxPalette.inkSecondary)
+        }
+        if (!draft.running && draft.errors.isNotEmpty()) Text(draft.errors.values.first(), style = MaterialTheme.typography.bodySmall, color = CxPalette.cinnabar)
+        if (!draft.running && isAllowedAssessmentUrl(id)) {
+            if (draft.unresponsiveIds.isNotEmpty()) TextButton(onClick = { controller.retryUnresponsive(id) }) {
+                Text("重试未响应题目（${draft.unresponsiveIds.size}）")
+            } else if (draft.questions.isEmpty() || draft.answers.size < draft.questions.size) TextButton(onClick = { controller.retryFollowing(id) }) {
+                Text("继续生成")
             }
         }
     }

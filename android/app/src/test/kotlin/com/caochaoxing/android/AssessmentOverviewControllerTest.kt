@@ -26,7 +26,8 @@ class AssessmentOverviewControllerTest {
     @Test
     fun manualCompletionUpdatesAllCountsSurvivesRefreshAndCanBeUndone() = runTest {
         val course = course(1, "数学")
-        val work = pendingWork(course, "矩估计作业").copy(deadlineAtMs = 99)
+        val now = System.currentTimeMillis()
+        val work = pendingWork(course, "矩估计作业").copy(deadlineAtMs = now - 1_000)
         val exam = work.copy(kind = ChaoxingAssessmentKind.EXAM)
         val controller = AssessmentOverviewController(
             clientProvider = { client() }, scope = this,
@@ -39,7 +40,7 @@ class AssessmentOverviewControllerTest {
         with(controller.uiState.value) {
             assertEquals(0, pendingWorkCount)
             assertEquals(0, pendingWorks(course.id))
-            assertEquals(0, overdueWorkCount(100))
+            assertEquals(0, overdueWorkCount(now))
             assertEquals(1, pendingExamCount)
             assertEquals(listOf(exam), pendingItems)
             assertEquals(1, pendingCourseCount)
@@ -51,7 +52,7 @@ class AssessmentOverviewControllerTest {
         assertEquals(0, controller.uiState.value.pendingWorkCount)
         assertTrue(controller.setWorkCompleted(work, false, "student"))
         assertEquals(1, controller.uiState.value.pendingWorkCount)
-        assertEquals(1, controller.uiState.value.overdueWorkCount(100))
+        assertEquals(1, controller.uiState.value.overdueWorkCount(now))
     }
 
     @Test
@@ -171,7 +172,35 @@ class AssessmentOverviewControllerTest {
             ),
         )
 
-        assertEquals(2, state.overdueWorkCount(nowMs = 100))
+        assertEquals(1, state.overdueWorkCount(nowMs = 100))
+    }
+
+    @Test
+    fun historicalWorksAndUnknownDeadlinesUseTheSameTodoAndBadgeRules() {
+        val now = java.time.ZonedDateTime.now()
+        val cutoff = now.toLocalDate().minusMonths(6)
+        val math = course(1, "数学")
+        val base = pendingWork(math, "无日期")
+        fun at(date: java.time.LocalDate) = date.atStartOfDay(now.zone).toInstant().toEpochMilli()
+        val oldDeadline = base.copy(title = "旧截止", deadlineAtMs = at(cutoff.minusDays(1)))
+        val oldPublished = base.copy(title = "旧发布", detail = "发布时间：${cutoff.minusDays(1)}")
+        val future = base.copy(title = "截止在未来", deadlineAtMs = at(now.toLocalDate().plusDays(1)), detail = "2020-01-01 发布")
+        val boundary = base.copy(title = "刚好半年", deadlineAtMs = at(cutoff))
+        val invalid = base.copy(title = "无效日期", detail = "发布时间：2026-99-99")
+        val unknownExpired = base.copy(title = "无截止的过期状态", statusText = "已过期")
+        val exam = base.copy(kind = ChaoxingAssessmentKind.EXAM, title = "未参加的考试", statusText = "未参加")
+        val state = AssessmentOverviewState(summaries = mapOf(math.id to ChaoxingAssessmentSummary(
+            works = listOf(oldDeadline, oldPublished, base, future, boundary, invalid, unknownExpired), exams = listOf(exam),
+        )))
+        assertEquals(4, state.pendingWorks(math.id))
+        assertEquals(4, state.pendingWorkCount)
+        assertEquals(1, state.pendingExamCount)
+        assertEquals(5, state.totalPending)
+        assertEquals(1, state.pendingCourseCount)
+        assertEquals(setOf(base, future, boundary, invalid, exam), state.pendingItemsAt(now.toInstant().toEpochMilli()).toSet())
+        assertEquals(state.totalPending, state.pendingItems.size)
+        assertEquals(1, state.overdueWorkCount(now.toInstant().toEpochMilli()))
+        assertEquals(7, state.summaries.getValue(math.id).works.size)
     }
 
     @Test

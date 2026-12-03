@@ -43,12 +43,12 @@ data class AssessmentOverviewState(
     private fun isLocallyCompleted(item: ChaoxingAssessmentItem): Boolean =
         item.kind == ChaoxingAssessmentKind.WORK && completedWorkKeys.isNotEmpty() && item.completionKey in completedWorkKeys
 
-    private fun isPending(item: ChaoxingAssessmentItem): Boolean =
-        item.isPending && !isLocallyCompleted(item)
+    private fun isPending(item: ChaoxingAssessmentItem, nowMs: Long = System.currentTimeMillis()): Boolean =
+        item.isPending && !isLocallyCompleted(item) && !item.isHistoricalWorkAt(nowMs)
 
     /** 课程列表中某门课的未完成作业数。 */
     fun pendingWorks(courseKey: String): Int =
-        summaries[courseKey]?.works?.count(::isPending) ?: 0
+        summaries[courseKey]?.works?.count { isPending(it) } ?: 0
 
     /** 课程列表中某门课的未完成考试数。 */
     fun pendingExams(courseKey: String): Int =
@@ -56,19 +56,22 @@ data class AssessmentOverviewState(
 
     /** 全部课程里还没写完的作业（含考试），按截止时间排序，未提供截止的排后面。 */
     val pendingItems: List<ChaoxingAssessmentItem>
-        get() = summaries.values
+        get() = pendingItemsAt(System.currentTimeMillis())
+
+    fun pendingItemsAt(nowMs: Long): List<ChaoxingAssessmentItem> = summaries.values
             .flatMap { it.works + it.exams }
-            .filter(::isPending)
+            .filter { isPending(it, nowMs) }
             .sortedWith(
                 compareBy<ChaoxingAssessmentItem> { it.deadlineAtMs ?: Long.MAX_VALUE }
                     .thenBy { it.courseName },
             )
 
     val pendingWorkCount: Int
-        get() = summaries.values.sumOf { summary -> summary.works.count(::isPending) }
+        get() = summaries.values.sumOf { summary -> summary.works.count { isPending(it) } }
 
     fun overdueWorkCount(nowMs: Long): Int = summaries.values.sumOf { summary ->
-        summary.works.count { !isLocallyCompleted(it) && (it.status.isExpired || (it.isPending && it.isOverdueAt(nowMs))) }
+        summary.works.count { !isLocallyCompleted(it) && !it.isHistoricalWorkAt(nowMs) && it.hasExactDeadline &&
+            (it.status.isExpired || (it.isPending && it.isOverdueAt(nowMs))) }
     }
 
     val pendingExamCount: Int
@@ -80,7 +83,7 @@ data class AssessmentOverviewState(
     /** 有未完成项的课程数。 */
     val pendingCourseCount: Int
         get() = summaries.values.count { summary ->
-            summary.items.any(::isPending)
+            summary.items.any { isPending(it) }
         }
 
     val hasLoadedAny: Boolean

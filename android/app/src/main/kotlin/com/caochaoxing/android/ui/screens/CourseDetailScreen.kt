@@ -97,6 +97,8 @@ fun CourseDetailScreen(
             ?: CourseStudyController(appState = appState, scope = appScope)
     }
     val studyState by resolvedStudyController.uiState.collectAsStateWithLifecycle()
+    val aiController = CaochaoxingApp.from(context).aiStudyController
+    val aiDrafts by aiController.drafts.collectAsStateWithLifecycle()
     val resolvedAssessmentController = remember(appState, context, appScope) {
         (context.applicationContext as? CaochaoxingApp)?.assessmentController
             ?: AssessmentController(appState = appState, scope = appScope)
@@ -367,6 +369,8 @@ fun CourseDetailScreen(
                         allCourses = uiState.courses,
                         studyState = studyState,
                         controller = resolvedStudyController,
+                        aiController = aiController,
+                        aiDrafts = aiDrafts,
                         expandedChapterKeys = expandedChapterKeys,
                         onToggleChapter = { chapter ->
                             val chKey = CourseStudyController.chapterKey(chapter)

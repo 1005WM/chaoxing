@@ -5,6 +5,9 @@ package com.caochaoxing.core.model
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 
 /**
  * 课程维度的非签到任务：作业（work）与考试（exam）。
@@ -65,9 +68,9 @@ enum class ChaoxingAssessmentStatus(val displayName: String) {
     companion object {
         private val REVIEWED_KEYWORDS = listOf("已批阅", "已评阅", "已评分", "已出分", "已批改", "批阅完成")
         private val PENDING_REVIEW_KEYWORDS = listOf("待批阅", "待评阅", "待评分", "待批改", "批阅中", "评阅中")
-        private val EXPIRED_KEYWORDS = listOf("已过期", "过期", "已结束", "已截止", "缺考", "未参加")
+        private val EXPIRED_KEYWORDS = listOf("已过期", "过期", "已结束", "已截止", "缺考")
         /** 带否定前缀的「还没做」，必须先于「完成」判断，否则「未完成」会命中「完成」。 */
-        private val NEGATED_PENDING_KEYWORDS = listOf("未完成", "未交", "未提交", "未开始", "未做", "未作答", "未考")
+        private val NEGATED_PENDING_KEYWORDS = listOf("未完成", "未交", "未提交", "未开始", "未做", "未作答", "未考", "未参加")
         // 「查看」是学习通作业/考试已提交后的入口文案（未提交时是「做作业」）。
         private val SUBMITTED_KEYWORDS = listOf("已交卷", "已提交", "已交", "已作答", "已完成", "已通过", "完成", "查看")
         private val IN_PROGRESS_KEYWORDS = listOf("进行中", "考试中", "作答中", "正在")
@@ -78,7 +81,7 @@ enum class ChaoxingAssessmentStatus(val displayName: String) {
         /**
          * 把服务端文案归类为统一状态。
          *
-         * 顺序很关键：「待批阅」先于「已交」，「未参加」先于「未完成」，
+         * 顺序很关键：「待批阅」先于「已交」，明确的截止状态先于「未完成」，
          * 而「未完成」这类否定词必须先于「完成」。
          */
         fun fromStatusText(raw: String): ChaoxingAssessmentStatus {
@@ -141,11 +144,26 @@ data class ChaoxingAssessmentItem(
 
     /** 截止时间是否已知（精确到时分）。 */
     val hasExactDeadline: Boolean
-        get() = deadlineAtMs != null
+        get() = deadlineAtMs?.let { it > 0 } == true
 
     /** 未完成但已过截止时间。 */
     fun isOverdueAt(nowMs: Long): Boolean =
-        deadlineAtMs?.let { nowMs > it } == true && !status.isCompleted
+        deadlineAtMs?.let { it > 0 && nowMs > it } == true && !status.isCompleted
+
+    /** 只过滤待办里的旧作业；课程详情中的原始记录仍保留。按本地日期计算六个自然月。 */
+    fun isHistoricalWorkAt(nowMs: Long, zone: ZoneId = ZoneId.systemDefault()): Boolean {
+        if (kind != ChaoxingAssessmentKind.WORK) return false
+        val reference = deadlineAtMs?.takeIf { it > 0 }?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() }
+            ?: calendarDate(deadlineText.orEmpty()) ?: calendarDate(detail) ?: return false
+        return reference.isBefore(Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate().minusMonths(6))
+    }
+
+    companion object {
+        private val DATE = Regex("""(?<!\d)(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*日?""")
+        private fun calendarDate(value: String): LocalDate? = DATE.findAll(value).mapNotNull { match ->
+            runCatching { LocalDate.of(match.groupValues[1].toInt(), match.groupValues[2].toInt(), match.groupValues[3].toInt()) }.getOrNull()
+        }.firstOrNull()
+    }
 }
 
 /**

@@ -24,7 +24,8 @@ data class AiConfig(val url: String = "", val key: String = "", val model: Strin
 
 data class AiDraft(val title: String, val questions: List<AiQuestion> = emptyList(), val answers: Map<String, AiAnswer> = emptyMap(),
     val errors: Map<String, String> = emptyMap(), val running: Boolean = false, val message: String = "",
-    val unresponsiveIds: Set<String> = emptySet())
+    val unresponsiveIds: Set<String> = emptySet(), val courseKey: String? = null,
+    val processedCount: Int = 0, val targetCount: Int = 0, val stoppedByUser: Boolean = false)
 
 /** Rendered questions only. No answer inputs, scripts, credentials or hidden fields are sent to AI. */
 internal val EXTRACT_AI_QUESTIONS = """
@@ -252,6 +253,7 @@ class AiStudyController(private val context: Context, private val appState: Andr
     private val pageReader = AiQuestionPageReader(context, appState, ::decodeQuestions)
     private val jobs = mutableMapOf<String, Job>()
     private val automatic = mutableSetOf<String>()
+    private val pendingReadRetries = mutableSetOf<String>()
     private val mutex = Mutex()
     private var account: String? = null
     var loadError: String? = null
@@ -275,6 +277,7 @@ class AiStudyController(private val context: Context, private val appState: Andr
         }
         _config.value = config
         loadError = null
+        if (!config.followStudy) stopFollowing()
     }
 
     fun onAccountChanged(phone: String?) {
@@ -283,21 +286,44 @@ class AiStudyController(private val context: Context, private val appState: Andr
         jobs.values.toList().forEach { it.cancel() }
         jobs.clear()
         automatic.clear()
+        pendingReadRetries.clear()
         _drafts.value = emptyMap()
     }
 
     fun stopFollowing() {
+        pendingReadRetries.clear()
         automatic.toList().forEach { jobs[it]?.cancel() }
         automatic.clear()
     }
 
     fun enqueue(attachment: ChaoxingChapterAttachment, retryAfterVideo: Boolean = false) {
         if (!_config.value.followStudy || attachment.isPassed || !attachment.isJob) return
-        val url = attachment.externalUrl ?: return
-        if (!isAllowedAssessmentUrl(url)) return
+        val courseKey = "${attachment.courseId}_${attachment.classId}"
+        val url = attachment.externalUrl?.takeIf(::isAllowedAssessmentUrl)
+        if (url == null) {
+            val id = "quiz:$courseKey:${attachment.id}"
+            _drafts.value = _drafts.value + (id to AiDraft(attachment.name, courseKey = courseKey, message = "未提供可读取的测验链接，请刷新章节后重试"))
+            return
+        }
         val existing = _drafts.value[url]
+        _drafts.value = _drafts.value + (url to (existing ?: AiDraft(attachment.name)).copy(courseKey = courseKey))
+        if (existing?.stoppedByUser == true) return
+        if (retryAfterVideo && existing?.running == true && existing.questions.isEmpty()) pendingReadRetries += url
         if (existing != null && !(retryAfterVideo && !existing.running && existing.questions.isEmpty())) return
         generate(url, attachment.name, automaticRequest = true)
+    }
+
+    fun resumeFollowing(courseKey: String? = null) {
+        val config = _config.value
+        if (!config.followStudy || config.url.isBlank() || config.key.isBlank() || config.model.isBlank()) return
+        _drafts.value.filterValues { it.courseKey != null && (courseKey == null || it.courseKey == courseKey) && !it.running && !it.stoppedByUser &&
+            (it.questions.isEmpty() || (it.errors.isEmpty() && it.answers.size < it.questions.size)) }.keys.toList().forEach(::retryFollowing)
+    }
+
+    fun retryFollowing(id: String) {
+        val draft = _drafts.value[id] ?: return
+        if (draft.courseKey == null || draft.running || !isAllowedAssessmentUrl(id)) return
+        generate(id, draft.title, draft.questions.takeIf { it.isNotEmpty() }, automaticRequest = true)
     }
 
     fun decodeQuestions(raw: String): List<AiQuestion> {
@@ -311,7 +337,7 @@ class AiStudyController(private val context: Context, private val appState: Andr
         val draft = _drafts.value[id] ?: return
         val targets = draft.unresponsiveIds - draft.answers.keys
         if (targets.isEmpty()) return
-        generate(id, draft.title, draft.questions, retryIds = targets)
+        generate(id, draft.title, draft.questions, automaticRequest = draft.courseKey != null, retryIds = targets)
     }
 
     fun generate(id: String, title: String, questions: List<AiQuestion>? = null, automaticRequest: Boolean = false,
@@ -327,11 +353,13 @@ class AiStudyController(private val context: Context, private val appState: Andr
         jobs[id] = scope.launch {
             try {
                 val old = _drafts.value[id]
-                _drafts.value = _drafts.value + (id to (old ?: AiDraft(title)).copy(running = true, message = "等待生成"))
+                _drafts.value = _drafts.value + (id to (old ?: AiDraft(title)).copy(running = true, message = "等待生成", processedCount = 0, targetCount = 0, stoppedByUser = false))
                 mutex.withLock {
+                    _drafts.value[id]?.let { _drafts.value = _drafts.value + (id to it.copy(message = if (questions == null) "正在读取题目" else "准备生成")) }
                     val list = questions ?: readQuestions(id)
                     require(list.isNotEmpty()) { "未识别到题目。请打开题目页后重试，锁定测验需先完成前置学习" }
-                    var draft = (old?.takeIf { it.questions == list } ?: AiDraft(title, list)).copy(running = true, message = "正在生成")
+                    var draft = (old?.takeIf { it.questions == list } ?: AiDraft(title, list, courseKey = old?.courseKey))
+                        .copy(running = true, message = "正在生成", processedCount = 0, targetCount = 0, stoppedByUser = false)
                     _drafts.value = _drafts.value + (id to draft)
                     val targets = list.filter { question ->
                         when {
@@ -340,9 +368,12 @@ class AiStudyController(private val context: Context, private val appState: Andr
                             else -> question.id !in draft.answers
                         }
                     }
+                    val targetIds = targets.map { it.id }.toSet()
+                    val alreadyProcessed = list.count { it.id !in targetIds && (it.id in draft.answers || it.id in draft.errors) }
+                    draft = draft.copy(targetCount = list.size, processedCount = alreadyProcessed)
                     for ((index, question) in targets.withIndex()) {
                         ensureActive()
-                        val progress = if (retryIds != null) "正在重试 ${index + 1}/${targets.size}" else "正在生成"
+                        val progress = if (retryIds != null) "正在重试 ${index + 1}/${targets.size}" else "正在生成第 ${list.indexOf(question) + 1} 题"
                         draft = draft.copy(message = progress)
                         _drafts.value = _drafts.value + (id to draft)
                         try {
@@ -361,6 +392,7 @@ class AiStudyController(private val context: Context, private val appState: Andr
                                     draft.unresponsiveIds + question.id else draft.unresponsiveIds - question.id)
                         }
                         if (phone != account) return@withLock
+                        draft = draft.copy(processedCount = alreadyProcessed + index + 1)
                         _drafts.value = _drafts.value + (id to draft)
                     }
                     val message = if (retryIds != null) "重试结束，仍有 ${draft.unresponsiveIds.size} 题未响应" else "生成结束"
@@ -371,11 +403,24 @@ class AiStudyController(private val context: Context, private val appState: Andr
                 throw e
             } catch (e: Exception) {
                 if (phone == account) _drafts.value = _drafts.value + (id to (_drafts.value[id] ?: AiDraft(title)).copy(running = false, message = e.message ?: "生成失败"))
-            } finally { automatic.remove(id) }
+            } finally {
+                automatic.remove(id)
+                val needsRetry = pendingReadRetries.remove(id)
+                if (needsRetry && automaticRequest && phone == account && currentCoroutineContext().isActive &&
+                    _config.value.followStudy && _drafts.value[id]?.questions?.isEmpty() == true) {
+                    scope.launch { yield(); retryFollowing(id) }
+                }
+            }
         }
     }
 
-    fun cancel(id: String) { jobs[id]?.cancel() }
+    fun cancel(id: String) {
+        pendingReadRetries.remove(id)
+        if (jobs[id]?.isActive == true) {
+            _drafts.value[id]?.let { _drafts.value = _drafts.value + (id to it.copy(stoppedByUser = true)) }
+            jobs[id]?.cancel()
+        }
+    }
 
     suspend fun readPage(view: WebView): AiQuestionPage = pageReader.fromView(view)
 

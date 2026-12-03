@@ -6,6 +6,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ActivityScenario
@@ -13,6 +14,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.caochaoxing.android.state.AiConfig
 import com.caochaoxing.android.state.AiStudyController
+import com.caochaoxing.android.state.AiDraft
+import kotlinx.coroutines.flow.MutableStateFlow
 import com.caochaoxing.android.state.EXTRACT_AI_QUESTIONS
 import com.caochaoxing.android.state.AiQuestionImageReader
 import com.caochaoxing.android.ui.screens.*
@@ -215,12 +218,22 @@ class AiStudyUiTest {
                 capture("settings")
                 scenario.onActivity { activity ->
                     controller.save(controller.config.value.copy(followStudy = true))
+                    @Suppress("UNCHECKED_CAST")
+                    val drafts = AiStudyController::class.java.getDeclaredField("_drafts").apply { isAccessible = true }.get(controller) as MutableStateFlow<Map<String, AiDraft>>
+                    drafts.value = drafts.value + ("fixture-draft" to AiDraft("第 3 章 栈和队列", courseKey = "fixture-course"))
                     controller.generate("fixture-draft", "第 3 章 栈和队列", listOf(AiQuestion("q1", "单选", "哪种结构遵循先进先出？", listOf("栈", "队列"))))
-                    activity.setContent { CaochaoxingTheme { Column(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 44.dp)) { Text("数据结构  /  看课"); AiFollowStudyCard() } } }
+                    activity.setContent { CaochaoxingTheme { Column(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 44.dp)) {
+                        Text("数据结构  /  看课")
+                        AiFollowStudyCard()
+                        controller.drafts.collectAsState().value["fixture-draft"]?.let { AiWorkerCard("fixture-draft", it, controller) }
+                    } } }
                 }
                 waitFor("生成结束")
                 capture("follow")
-                click("第 3 章 栈和队列")
+                waitFor("已处理 1/1 题")
+                scenario.onActivity { activity ->
+                    activity.setContent { CaochaoxingTheme { AiDraftSheet("fixture-draft", "第 3 章 栈和队列", null) {} } }
+                }
                 waitFor("建议答案")
                 // 解析可能在屏幕下方，滑动后再检查，避免依赖模拟器的屏幕高度。
                 val screen = app.resources.displayMetrics

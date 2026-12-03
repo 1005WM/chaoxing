@@ -3,6 +3,8 @@
 
 package com.caochaoxing.core.service
 
+import okhttp3.HttpUrl.Companion.toHttpUrl
+
 import com.caochaoxing.core.model.ChaoxingAccountSession
 import com.caochaoxing.core.model.ChaoxingAttachmentKind
 import com.caochaoxing.core.model.ChaoxingChapterAttachment
@@ -22,6 +24,40 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class CourseStudyServiceTest {
+    @Test
+    fun chapterQuizUsesOfficialEntryAndKeepsCardContext() {
+        val html = """<script>var utEnc='fixture-utenc'; mArg={"mooc2":1,"defaults":{"cpi":999,"knowledgeid":"10","courseid":1,"clazzId":2,"ktoken":"k+&=中"},"attachments":[
+          {"job":true,"jobid":"job+1","type":"workid","enc":"enc+&1","workExtInfoEnc":"extended","oriNodeId":"node1",
+           "property":{"module":"work","workid":123,"schoolid":0,"_jobid":"origin+1","worktype":"workB","title":"章节测验"}}
+        ]};</script>"""
+        val quiz = ChaoxingCourseStudyService.parseChapterCardsContent(html, 1, 2, "10").otherAttachments.single()
+        val url = checkNotNull(quiz.externalUrl).toHttpUrl()
+        assertEquals("/mooc-ans/api/work", url.encodedPath)
+        assertEquals("0-123", url.queryParameter("workId"))
+        assertEquals("job+1", url.queryParameter("jobid"))
+        assertEquals("origin+1", url.queryParameter("originJobId"))
+        assertEquals("k+&=中", url.queryParameter("ktoken"))
+        assertEquals("enc+&1", url.queryParameter("enc"))
+        assertEquals("fixture-utenc", url.queryParameter("utenc"))
+        assertEquals("999", url.queryParameter("cpi"))
+        assertEquals("2", url.queryParameter("clazzId"))
+        assertEquals("s", url.queryParameter("ut"))
+        assertEquals("b", url.queryParameter("type"))
+        assertEquals("extended", url.queryParameter("workExtInfoEnc"))
+        assertEquals("node1", url.queryParameter("oriNodeId"))
+        assertEquals("true", url.queryParameter("needRedirect"))
+        assertEquals("1", url.queryParameter("mooc2"))
+    }
+
+    @Test
+    fun chapterQuizKeepsProvidedQuestionUrlAndReplacesParentDependentWrapper() {
+        fun quiz(link: String) = ChaoxingCourseStudyService.parseChapterCardsContent("""<script>mArg={"defaults":{},"attachments":[
+            {"type":"workid","job":true,"jobid":"job","property":{"module":"work","workid":"123","url":"$link"}}
+        ]};</script>""", 1, 2, "10").otherAttachments.single()
+        assertTrue(quiz("/ananas/modules/work/index.html").externalUrl.orEmpty().contains("/mooc-ans/api/work?"))
+        assertEquals("https://mooc1-2.chaoxing.com/mooc-ans/work/selectWorkQuestion?enc=provided",
+            quiz("/mooc-ans/work/selectWorkQuestion?enc=provided").externalUrl)
+    }
     @Test
     fun buildEncSignatureMatchesSyntheticReferenceVectors() {
         val enc13 = ChaoxingCourseStudyService.buildEncSignature(

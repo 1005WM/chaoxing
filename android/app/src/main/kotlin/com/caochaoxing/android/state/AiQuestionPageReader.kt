@@ -118,9 +118,18 @@ internal class AiQuestionPageReader(
             settings.allowContentAccess = false
             settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
             webViewClient = object : WebViewClient() {
-                override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean =
-                    !isAllowedAssessmentUrl(request.url.toString())
+                override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean {
+                    val blocked = !isAllowedAssessmentUrl(request.url.toString())
+                    if (blocked && request.isForMainFrame) loaded.completeExceptionally(IllegalStateException("章节题目跳转到了不支持的地址，请检查登录状态"))
+                    return blocked
+                }
                 override fun onPageFinished(view: WebView, url: String) { loaded.complete(Unit) }
+                override fun onReceivedError(view: WebView, request: android.webkit.WebResourceRequest, error: android.webkit.WebResourceError) {
+                    if (request.isForMainFrame) loaded.completeExceptionally(IllegalStateException("章节题目加载失败，请检查网络后重试"))
+                }
+                override fun onReceivedHttpError(view: WebView, request: android.webkit.WebResourceRequest, response: android.webkit.WebResourceResponse) {
+                    if (request.isForMainFrame) loaded.completeExceptionally(IllegalStateException("章节题目加载失败（HTTP ${response.statusCode}），请重试"))
+                }
             }
         }
         try {

@@ -34,6 +34,39 @@ import java.util.concurrent.atomic.AtomicLong
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CourseStudyControllerTest {
+    @Test
+    fun singleVideoDiscoversCachedQuizzesBeforePlaybackAndKeepsCourseScope() = runTest {
+        val course = demoCourse(31, 32, "当前课程")
+        val other = demoCourse(41, 42, "其他课程")
+        val chapter = ChaoxingChapterNode("a", "第一章", "", 31, 32, pendingJobCount = 2)
+        val otherChapter = ChaoxingChapterNode("b", "第二章", "", 41, 42, pendingJobCount = 1)
+        val quiz = ChaoxingChapterAttachment(ChaoxingAttachmentKind.QUIZ, 31, 32, "a", "quiz", name = "测验",
+            externalUrl = "https://mooc1-api.chaoxing.com/work/phone/task-work?workId=1")
+        val video = demoVideo(31, 32, "a", "video")
+        val deps = FakeStudyDependencies(mapOf(31L to listOf(chapter), 41L to listOf(otherChapter)), mapOf(
+            "a" to ChaoxingChapterContent(listOf(video), otherAttachments = listOf(quiz)),
+            "b" to ChaoxingChapterContent(emptyList(), otherAttachments = listOf(quiz.copy(courseId = 41, classId = 42, chapterId = "b"))),
+        ))
+        val client = demoClient()
+        val controller = CourseStudyController({ client }, this, deps)
+        try {
+            controller.loadChapters(course)
+            controller.loadChapters(other)
+            controller.loadChapterContent(course, chapter)
+            controller.loadChapterContent(other, otherChapter)
+            advanceUntilIdle()
+            val events = mutableListOf<Pair<ChaoxingChapterAttachment, Boolean>>()
+            controller.onQuizDiscovered = { item, afterVideo -> events += item to afterVideo }
+            controller.enqueueLoadedQuizzes()
+            assertTrue(events.isEmpty())
+            controller.startSingleVideoWatch(course, chapter, video)
+            advanceUntilIdle()
+            assertTrue(events.isNotEmpty())
+            assertFalse(events.first().second)
+            assertTrue(events.last().second)
+            assertTrue(events.all { it.first.courseId == course.courseId && it.first.name == "第一章 测验" })
+        } finally { controller.stopWatch(false); client.invalidate() }
+    }
 
     private fun demoClient(phone: String = "13800000001"): ChaoxingHttpClient =
         ChaoxingHttpClient(

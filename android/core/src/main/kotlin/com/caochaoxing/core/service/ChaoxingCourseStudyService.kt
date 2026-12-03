@@ -28,6 +28,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.Locale
+import java.net.URI
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
@@ -817,15 +818,16 @@ object ChaoxingCourseStudyService {
                 ChaoxingAttachmentKind.VIDEO, ChaoxingAttachmentKind.OTHER -> "学习任务点"
             }
             val jtoken = item.stringOnlyOrNull("jtoken").orEmpty()
-            val externalUrl = property?.stringOnlyOrNull("url")
+            val suppliedUrl = property?.stringOnlyOrNull("url")
                 ?: property?.stringOnlyOrNull("href")
                 ?: property?.stringOnlyOrNull("link")
-                ?: if (kind == ChaoxingAttachmentKind.QUIZ) {
-                    property?.stringOrNumberString("workid")?.let { workId ->
-                        "https://mooc1-api.chaoxing.com/work/phone/task-work?courseId=$courseId&classId=$classId" +
-                            "&workId=$workId&knowledgeid=$chapterId&jobid=$jobid&cpi=$cpi&ut=s"
-                    }
-                } else null
+            val externalUrl = if (kind == ChaoxingAttachmentKind.QUIZ) {
+                val resolved = suppliedUrl?.takeIf { it.isNotBlank() }?.let { raw ->
+                    runCatching { URI(defaultStudyBase.trimEnd('/') + "/mooc-ans/").resolve(raw).toString() }.getOrNull()
+                }?.replaceFirst(Regex("^http://", RegexOption.IGNORE_CASE), "https://")
+                resolved?.takeUnless { URI(it).path.orEmpty().contains("/ananas/modules/work/") }
+                    ?: chapterQuizUrl(root, item, defaults, property, defaultStudyBase, courseId, classId, chapterId, cpi, jobid, html)
+            } else suppliedUrl
             // Per Chaoxing `documentJob.js` (`checkJobFinish`): non-empty `jobid` with `job` absent/false means already finished.
             val effectiveOtherPassed = when {
                 rawPassedFlag != null -> rawPassedFlag
@@ -851,6 +853,38 @@ object ChaoxingCourseStudyService {
         }
 
         return ChaoxingChapterContent(videos = videos, liveTasks = liveTasks, otherAttachments = others)
+    }
+
+    /** Matches the student URL built by /ananas/modules/work/index.html; tokens come from the current card. */
+    private fun chapterQuizUrl(
+        root: JsonObject, item: JsonObject, defaults: JsonObject?, property: JsonObject?, base: String,
+        courseId: Long, classId: Int, chapterId: String, cpi: Long, jobid: String, html: String,
+    ): String? {
+        val data = property ?: return null
+        val workId = data.stringOrNumberString("workid")?.takeIf { it.isNotBlank() } ?: return null
+        val schoolId = data.stringOrNumberString("schoolid")
+        val utenc = defaults?.stringOnlyOrNull("utenc") ?: defaults?.stringOnlyOrNull("utEnc")
+            ?: Regex("""\butEnc\s*[:=]\s*["']([^"']*)["']""").find(html)?.groupValues?.get(1).orEmpty()
+        val parameters = mutableListOf(
+            "api" to "1", "workId" to (schoolId?.let { "$it-$workId" } ?: workId),
+            "jobid" to (data.stringOrNumberString("jobid") ?: jobid),
+            "originJobId" to (data.stringOrNumberString("_jobid") ?: jobid),
+            "needRedirect" to "true", "skipHeader" to "true",
+            "knowledgeid" to (defaults?.stringOrNumberString("knowledgeid") ?: chapterId),
+            "ktoken" to defaults?.stringOnlyOrNull("ktoken").orEmpty(), "cpi" to cpi.toString(),
+            "ut" to "s", "clazzId" to (defaults?.stringOrNumberString("clazzId") ?: classId.toString()),
+            "type" to if (data.stringOnlyOrNull("worktype") == "workB") "b" else "",
+            "enc" to item.stringOnlyOrNull("enc").orEmpty(), "utenc" to utenc,
+            "courseid" to (defaults?.stringOrNumberString("courseid") ?: courseId.toString()),
+        )
+        val extension = item.stringOnlyOrNull("workExtInfoEnc")
+        val originNode = item.stringOrNumberString("oriNodeId")
+        if (!extension.isNullOrBlank() && !originNode.isNullOrBlank()) {
+            parameters += "workExtInfoEnc" to extension
+            parameters += "oriNodeId" to originNode
+        }
+        if (root.intOrStringIntOrNull("mooc2") == 1) parameters += "mooc2" to "1"
+        return ChaoxingHttpClient.encodeChaoxingUrl(base.trimEnd('/') + "/mooc-ans/api/work", parameters)
     }
 
     /**
