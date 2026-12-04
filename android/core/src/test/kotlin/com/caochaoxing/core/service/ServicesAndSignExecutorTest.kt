@@ -195,12 +195,56 @@ class ServicesAndSignExecutorTest {
     ) {
         fun queryValue(name: String): String? =
             queryPairs.firstOrNull { it.first == name }?.second
+
+        fun formValue(name: String): String? = body.split('&').firstNotNullOfOrNull { field ->
+            val pair = field.split('=', limit = 2)
+            if (URLDecoder.decode(pair[0], "UTF-8") == name) URLDecoder.decode(pair.getOrElse(1) { "" }, "UTF-8") else null
+        }
     }
 
     private fun successfulAnalysisResponse(request: RecordedRequest): MockResponse? = when (request.requestUrl?.encodedPath) {
         "/pptSign/analysis" -> MockResponse().setBody("code='+'deadbeef';")
         "/pptSign/analysis2" -> MockResponse().setBody("ok")
         else -> null
+    }
+
+    @Test
+    fun `uploaded photo submits an ajax form with page context and preparation cookies`() = runBlocking {
+        withServer(handler = { request ->
+            when (request.requestUrl?.encodedPath) {
+                "/newsign/preSign" -> MockResponse().setBody("signstatus=0;").addHeader("Set-Cookie", "photo_page=entered; Path=/; HttpOnly")
+                "/pptSign/analysis2" -> MockResponse().setBody("ok").addHeader("Set-Cookie", "photo_ready=yes; Path=/; HttpOnly")
+                "/api/token/uservalid" -> MockResponse().setBody("""{"_token":"cloud-token"}""")
+                "/upload" -> MockResponse().setBody("""{"objectId":"uploaded-photo"}""")
+                "/pptSign/stuSignajax" -> {
+                    val hasPage = request.getHeader("Referer")?.contains("/newsign/preSign?") == true
+                    val cookies = request.getHeader("Cookie").orEmpty()
+                    val ready = cookies.contains("photo_page=entered") && cookies.contains("photo_ready=yes")
+                    val ajax = request.getHeader("X-Requested-With") == "XMLHttpRequest"
+                    MockResponse().setBody(if (request.method == "POST" && hasPage && ajax && ready) "success"
+                        else "签到环境异常，请重新进入签到页")
+                }
+                else -> successfulAnalysisResponse(request) ?: MockResponse().setResponseCode(404)
+            }
+        }) { _, endpoints, recorded ->
+            val client = ChaoxingHttpClient.createForLoopbackTesting(syntheticSession(name = "张 同学+A&?=/"))
+            val activity = syntheticActivity(otherId = "0")
+            try {
+                assertEquals(ChaoxingSignActivityStatus.READY_TO_SIGN, ChaoxingSignExecutor.preSign(endpoints, client, activity))
+                val objectId = ChaoxingCloudDriveService.uploadImage(endpoints, client, byteArrayOf(1, 2, 3), "photo.jpg")
+                assertTrue(ChaoxingSignExecutor.signPhotoOrClick(endpoints, client, activity, objectId).success)
+                val request = recorded.single { it.path == "/pptSign/stuSignajax" }
+                assertEquals("POST", request.method)
+                assertTrue(request.queryPairs.isEmpty())
+                assertEquals("application/x-www-form-urlencoded; charset=UTF-8", request.headers["Content-Type"])
+                assertEquals(ChaoxingSignExecutor.preSignUrl(endpoints, client, activity), request.headers["Referer"])
+                assertEquals("uploaded-photo", request.formValue("objectId"))
+                assertEquals("张 同学+A&?=/", request.formValue("name"))
+                assertEquals(activity.id.toString(), request.formValue("activeId"))
+                assertEquals(client.session.puid.toString(), request.formValue("uid"))
+                assertEquals(listOf("/newsign/preSign", "/pptSign/analysis", "/pptSign/analysis2", "/api/token/uservalid", "/upload", "/pptSign/stuSignajax"), recorded.map { it.path })
+            } finally { client.invalidate() }
+        }
     }
 
     @Test
@@ -269,7 +313,11 @@ class ServicesAndSignExecutorTest {
                     val expectedSubmissions = if (result in listOf("already-signed", "expired", "preparation-failed")) 1 else 2
                     assertEquals(expectedSubmissions, submissions.get())
                     assertEquals(1, recorded.count { it.path == "/newsign/preSign" })
-                    assertTrue(recorded.filter { it.path == "/pptSign/stuSignajax" }.all { it.queryValue("objectId") == "uploaded-photo" })
+                    assertTrue(recorded.filter { it.path == "/pptSign/stuSignajax" }.all {
+                        it.method == "POST" && it.formValue("objectId") == "uploaded-photo" && it.queryPairs.isEmpty() &&
+                            it.headers["Referer"] == ChaoxingSignExecutor.preSignUrl(endpoints, client, syntheticActivity(otherId = "0")) &&
+                            it.headers["X-Requested-With"] == "XMLHttpRequest"
+                    })
                     if (result == "success") assertEquals(listOf("/pptSign/stuSignajax", "/newsign/preSign", "/pptSign/analysis", "/pptSign/analysis2", "/pptSign/stuSignajax"), recorded.map { it.path })
                 } finally { client.invalidate() }
             }
@@ -1416,11 +1464,12 @@ class ServicesAndSignExecutorTest {
                 )
                 assertTrue(photoOutcome.success)
                 val photoReq = recorded.last { it.path == "/pptSign/stuSignajax" }
-                assertEquals("photo-obj-1", photoReq.queryValue("objectId"))
-                assertEquals("val+token", photoReq.queryValue("validate"))
-                assertEquals("enc2-token", photoReq.queryValue("enc2"))
-                assertEquals("-1", photoReq.queryValue("latitude"))
-                assertEquals("-1", photoReq.queryValue("longitude"))
+                assertEquals("POST", photoReq.method)
+                assertEquals("photo-obj-1", photoReq.formValue("objectId"))
+                assertEquals("val+token", photoReq.formValue("validate"))
+                assertEquals("enc2-token", photoReq.formValue("enc2"))
+                assertEquals("-1", photoReq.formValue("latitude"))
+                assertEquals("-1", photoReq.formValue("longitude"))
 
                 val err = assertSuspendsThrows<ChaoxingError.ParseFailed> {
                     ChaoxingGroupService.fetchJoinedGroups(

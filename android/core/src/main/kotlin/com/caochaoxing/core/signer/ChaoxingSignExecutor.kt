@@ -297,8 +297,9 @@ object ChaoxingSignExecutor {
         if (enc2 != null) {
             items.add("enc2" to enc2)
         }
+        val photoReferer = if (!objectId.isNullOrBlank()) preSignUrl(endpoints, client, activity) else null
         return try {
-            submitSign(endpoints, client, items)
+            submitSign(endpoints, client, items, formReferer = photoReferer)
         } catch (e: ChaoxingError.ServerMessage) {
             if (objectId.isNullOrBlank() || captchaValidate != null || enc2 != null ||
                 e.message.trimEnd('。') != "签到环境异常，请重新进入签到页"
@@ -307,7 +308,7 @@ object ChaoxingSignExecutor {
             when (preSign(endpoints, client, activity)) {
                 ChaoxingSignActivityStatus.ALREADY_SIGNED -> throw ChaoxingError.AlreadySigned()
                 ChaoxingSignActivityStatus.EXPIRED -> throw ChaoxingError.SignExpired()
-                ChaoxingSignActivityStatus.READY_TO_SIGN -> submitSign(endpoints, client, items)
+                ChaoxingSignActivityStatus.READY_TO_SIGN -> submitSign(endpoints, client, items, formReferer = photoReferer)
             }
         }
     }
@@ -530,9 +531,18 @@ object ChaoxingSignExecutor {
         endpoints: ChaoxingEndpoints,
         client: ChaoxingHttpClient,
         queryItems: List<Pair<String, String>>,
+        formReferer: String? = null,
     ): ChaoxingSignOutcome {
-        val url = ChaoxingHttpClient.encodeChaoxingUrl(endpoints.stuSignBase, queryItems)
-        val response = client.get(url)
+        // 照片签到使用页面的 AJAX 表单协议；重新准备后的补交也必须保留相同格式。
+        val response = if (formReferer != null) {
+            client.postForm(endpoints.stuSignBase, queryItems, headers = mapOf(
+                "Referer" to formReferer,
+                "X-Requested-With" to "XMLHttpRequest",
+                "Content-Type" to "application/x-www-form-urlencoded; charset=UTF-8",
+            ))
+        } else {
+            client.get(ChaoxingHttpClient.encodeChaoxingUrl(endpoints.stuSignBase, queryItems))
+        }
         if (!response.isSuccessful) {
             throw ChaoxingError.NetworkError(statusCode = response.statusCode, message = "签到请求失败")
         }

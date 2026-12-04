@@ -6,7 +6,7 @@
 [![License: AGPL-3.0-only](https://img.shields.io/badge/License-AGPL--3.0--only-orange.svg)](LICENSE)
 ![Platforms](https://img.shields.io/badge/Platforms-macOS%20%7C%20iOS%20%7C%20iPadOS%20%7C%20Android-2ea44f)
 
-> **Android 下载**：[下载 v1.6.23 APK](https://github.com/1005WM/chaoxing/releases/download/v1.6.23/Caochaoxing-v1.6.23-android-universal-debug.apk)，或前往 [GitHub Releases](https://github.com/1005WM/chaoxing/releases/latest) 查看最新版本。支持 Android 8.0 及以上。
+> **Android 下载**：[下载 v1.6.24 APK](https://github.com/1005WM/chaoxing/releases/download/v1.6.24/Caochaoxing-v1.6.24-android-universal-debug.apk)，或前往 [GitHub Releases](https://github.com/1005WM/chaoxing/releases/latest) 查看最新版本。支持 Android 8.0 及以上。
 >
 > **详细使用说明**：[Caochaoxing Android 使用说明](https://blog.0913000.xyz/posts/caochaoxing-android-manual/)，包含登录、AI 答题、刷课、签到、备份与更新等操作。
 
@@ -16,12 +16,12 @@ Caochaoxing 是一个面向 **macOS、iOS / iPadOS 和 Android** 的非官方学
 
 ## Android 安装与升级
 
-- 当前发布版本为 **v1.6.23**，构建号 **38**，安装包标识为 `com.caochaoxing.android.debug`。
-- 从上方链接下载 APK 后安装。本版与 **v1.6.22、v1.6.21、v1.6.20、v1.6.19 签名相同**，可直接覆盖安装，保留已有账号和设置。
+- 当前发布版本为 **v1.6.24**，构建号 **39**，安装包标识为 `com.caochaoxing.android.debug`。
+- 从上方链接下载 APK 后安装。本版与 **v1.6.23、v1.6.22、v1.6.21、v1.6.20、v1.6.19 签名相同**，可直接覆盖安装，保留已有账号和设置。
 - **v1.6.18 签名不同**。从该版本升级前，请先在设置中导出包含会话的备份，妥善保存，再卸载旧版、安装新版并导入备份。备份包含账号凭据，不要公开分享。
 - 本仓库当前最新版 Release 提供 Android APK、`latest.json` 和 `SHA256SUMS.txt`。Apple 平台请按下方构建说明自行编译。
 
-**v1.6.23 更新**：修正章节测验入口与随看课生成答案的发现、补读流程。AI 进度与视频进度一起显示在课程详情「看课」的任务列表，支持停止、继续和失败重试。未提供有效截止时间的作业和考试不再仅凭日期文字判为逾期；待办自动忽略超过六个自然月的作业，优先按截止日期、没有时按发布日期判断，无有效日期的任务保留。
+**v1.6.24 更新**：修正照片签到的提交格式，改用带签到页来源的 POST 表单。首次提交、验证码提交和环境恢复后的补交保持一致；补交复用已上传照片，最多一次。保留真实失败结果。
 
 > **代签功能尚未经过大范围测试，实际考勤效果仍待验证。** 如果遇到问题，欢迎在本仓库的 **Issues → New issue** 反馈。请写明设备、版本、操作步骤及预期和实际结果，并隐去账号、Cookie、课堂二维码等个人信息。详见[反馈与贡献](#反馈与贡献)。
 
@@ -55,14 +55,14 @@ Caochaoxing 是一个面向 **macOS、iOS / iPadOS 和 Android** 的非官方学
 
 ## 验证状态
 
-Android 一栏为 v1.6.23 发布验证结果。Apple 平台沿用已有验证记录，本次未重新构建或测试。
+Android 一栏为 v1.6.24 发布验证结果。Apple 平台沿用已有验证记录，本次未重新构建或测试。
 
 新版本分别显示本次请求获接受、此前已签、失败或未确认的数量。旧记录保留原来的合计，并标明可能包含此前已签。客户端收到的回执仍缺少与真实课堂后台考勤记录的核对。
 
 | 环境 | 已验证的范围 |
 | --- | --- |
 | iOS / iPadOS | Xcode 26.3 完成通用模拟器 Release 编译、链接及资源打包，并在全新的 iPhone 17 模拟器启动至登录页。此前的授权账号登录及课程、活动读取见 [iOS 验证记录](docs/VALIDATION.md)。 |
-| Android | `:core` 108 项和 `:app` 63 项单元测试通过，APK 构建通过，Lint 无错误。7 项相关模拟器测试通过，覆盖课程详情 AI/视频进度、停止与继续、章节补读、课程隔离和待办日期规则。本版已核对 APK 签名和覆盖安装；尚未进行真机及真实课程回归。[本版验证记录](docs/ANDROID_VALIDATION.md#v1623-章节-ai-进度与待办日期)、[此前的授权账号验证](docs/ANDROID_UI_VALIDATION.md)。 |
+| Android | 核心 109 项与 Android 63 项单元测试通过，包含拍照签到相关的 39 项测试，APK 构建通过，Lint 无错误。同签名覆盖安装通过。测试使用模拟接口，真实课堂结果仍需现场核对。[本版验证记录](docs/ANDROID_VALIDATION.md#v1624-拍照签到表单提交)、[此前的授权账号验证](docs/ANDROID_UI_VALIDATION.md)。 |
 | macOS / Swift Package | 122 项 Swift 测试通过，覆盖共享库、iOS 状态控制器和 macOS 账号操作。macOS Release 可执行文件构建及本地签名校验通过。回放测试使用模拟响应，本轮未核对线上学习记录。[macOS 回归测试](Tests/CaochaoxingMacTests/MacAppStateRegressionTests.swift) |
 
 欢迎在自己的设备上试用，并通过 GitHub Issues 反馈成功或失败的结果。如果希望验证提交后的记录，请使用由教师或管理员明确授权、与正式考勤隔离的测试班级和测试账号，并请组织者核对后台记录。
