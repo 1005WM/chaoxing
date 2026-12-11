@@ -8,21 +8,25 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.ui.Modifier
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.caochaoxing.android.ui.components.LOCATION_MAP_URL
+import com.caochaoxing.android.ui.components.LOCATION_MAP_ORIGIN
 import com.caochaoxing.android.ui.components.LocationMap
 import com.caochaoxing.android.ui.components.LocationMapController
 import com.caochaoxing.android.ui.theme.CaochaoxingTheme
 import com.caochaoxing.core.crypto.LatLon
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -34,6 +38,7 @@ class LocationMapTest {
     private val available = AtomicBoolean(true)
     private val delay = AtomicLong(0)
     private val selected = ArrayBlockingQueue<LatLon>(20)
+    private val tileReferer = AtomicReference("")
     private val tile by lazy {
         val bitmap = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
         bitmap.eraseColor(android.graphics.Color.rgb(218, 231, 221))
@@ -60,7 +65,7 @@ class LocationMapTest {
         main { map.view.evaluateJavascript(source) { result.offer(it) } }
         return checkNotNull(result.poll(5, TimeUnit.SECONDS))
     }
-    private fun withMap(center: Boolean = false, block: (LocationMapController) -> Unit) {
+    private fun withMap(center: Boolean = false, live: Boolean = false, block: (LocationMapController) -> Unit) {
         lateinit var controller: LocationMapController
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->
@@ -71,22 +76,52 @@ class LocationMapTest {
                     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = original.shouldOverrideUrlLoading(view, request)
                     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                         if (request.url.host == "tile.openstreetmap.org") {
+                            tileReferer.set(request.requestHeaders.entries.firstOrNull { it.key.equals("Referer", true) }?.value.orEmpty())
+                            if (live) return original.shouldInterceptRequest(view, request)
                             val sleep = delay.get()
                             if (sleep > 0) Thread.sleep(sleep)
                             return if (available.get()) WebResourceResponse("image/png", null, ByteArrayInputStream(tile))
                             else WebResourceResponse("text/plain", "utf-8", 503, "Unavailable", emptyMap(), ByteArrayInputStream(byteArrayOf()))
                         }
-                        check(request.url.scheme == "file") { "Unexpected external map dependency: ${request.url.host}" }
-                        return null
+                        check(request.url.toString().startsWith("$LOCATION_MAP_ORIGIN/")) { "Unexpected external map dependency: ${request.url}" }
+                        return original.shouldInterceptRequest(view, request)
                     }
                 }
                 controller.view.loadUrl(LOCATION_MAP_URL)
-                activity.setContent { CaochaoxingTheme { LocationMap(controller, Modifier.fillMaxSize()) } }
+                activity.setContent { CaochaoxingTheme { LocationMap(controller, Modifier.fillMaxSize().systemBarsPadding()) } }
             }
             try {
                 waitUntil("Map bridge did not initialize") { controller.ready }
                 block(controller)
             } finally { main { controller.dispose() } }
+        }
+    }
+
+    @Test fun bundledMapUsesHttpsOriginAndSendsRefererToTiles() {
+        withMap { map ->
+            waitUntil("Map tiles did not load") { !map.loading && map.error == null }
+            assertEquals("\"$LOCATION_MAP_ORIGIN\"", js(map, "location.origin"))
+            assertEquals("$LOCATION_MAP_ORIGIN/", tileReferer.get())
+            assertEquals("\"1.9.4\"", js(map, "L.version"))
+        }
+    }
+
+    /** 手动开启真实网络检查：-e liveMap true。默认测试不依赖外网。 */
+    @Test fun realOnlineTilesHavePageRefererAndRender() {
+        org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("liveMap") == "true")
+        withMap(center = true, live = true) { map ->
+            main { map.setMarker(LatLon(39.9087, 116.3975), "在线地图验证") }
+            waitUntil("Live map did not finish loading", 20_000) { !map.loading }
+            SystemClock.sleep(1000)
+            val report = "referer=${tileReferer.get()}\n" + js(map, "JSON.stringify({url:location.href,tiles:Array.from(document.images).filter(i=>i.src.includes('tile.openstreetmap.org')&&i.complete&&i.naturalWidth>0).length})")
+            val context = instrumentation.targetContext
+            File(context.cacheDir, "map-live-report.txt").writeText(report)
+            val bitmap = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+            File(context.cacheDir, "map-live.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            bitmap.recycle()
+            println("Live map: $report")
+            assertTrue("Online tile request lost its page source", tileReferer.get().startsWith("https://"))
+            main { assertNull(map.error) }
         }
     }
 

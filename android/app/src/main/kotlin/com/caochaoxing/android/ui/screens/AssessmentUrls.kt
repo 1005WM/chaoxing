@@ -21,10 +21,10 @@ internal fun assessmentItemUrl(item: ChaoxingAssessmentItem): String? {
     return url.takeUnless { isCourseStudyUrl(it) || isHomeworkListPath(path) }
 }
 
-/** 优先使用服务端已给出的电脑版作业链接。考试保持原链接。 */
+/** 保留服务端给出的电脑版链接；作业可映射，考试通过课程入口取当前会话的电脑版链接。 */
 internal fun desktopAssessmentUrl(item: ChaoxingAssessmentItem, courseCpi: Long? = null): String? {
-    if (item.kind != ChaoxingAssessmentKind.WORK) return null
     val raw = assessmentItemUrl(item) ?: return null
+    if (item.kind == ChaoxingAssessmentKind.EXAM) return raw.takeIf(::isDesktopExamUrl)
     val path = assessmentPath(raw) ?: return null
     if (isDesktopAssessmentPath(path)) return raw
     if (!isMobileHomeworkUrl(raw)) return null
@@ -50,19 +50,19 @@ internal fun desktopAssessmentUrl(item: ChaoxingAssessmentItem, courseCpi: Long?
 }
 
 /**
- * 单项作业无法映射到电脑版时的回退桌面视图：电脑版课程作业列表入口。
+ * 单项任务无法映射到电脑版时，使用电脑版课程入口。
  *
  * 与直接拼 `/mooc2/work/list` 相比，课程入口在真机上更不容易白页——页面加载后
- * 由 AssessmentWebScreen 的 OPEN_COURSE_HOMEWORK_JS 自动点开「作业」标签。
+ * 页面加载后按任务类型打开「作业」或「考试」标签，链接及校验参数由页面提供。
  * 它作为切换目标让「电脑版/手机版」按钮保持可见，默认仍打开手机版单项链接。
  */
 internal fun desktopAssessmentFallbackUrl(item: ChaoxingAssessmentItem, course: ChaoxingCourse?): String? {
-    if (item.kind != ChaoxingAssessmentKind.WORK) return null
     val courseId = item.courseId.takeIf { it > 0 }?.toString()
         ?: course?.courseId?.takeIf { it > 0 }?.toString() ?: return null
     val classId = item.classId.takeIf { it > 0 }?.toString()
         ?: course?.classId?.takeIf { it > 0 }?.toString() ?: return null
-    val cpi = course?.cpi?.takeIf { it > 0 }?.toString()
+    val query = parseQuery(assessmentItemUrl(item)?.substringAfter('?', "")?.substringBefore('#'))
+    val cpi = query["cpi"] ?: course?.cpi?.takeIf { it > 0 }?.toString()
     return desktopCourseUrl(courseId, classId, cpi)
 }
 
@@ -85,7 +85,15 @@ private fun buildDesktopWorkUrl(path: String, parameters: Map<String, String>): 
     }
 
 internal fun isDesktopAssessmentUrl(url: String): Boolean =
-    assessmentPath(url)?.let(::isDesktopAssessmentPath) == true || isDesktopAssessmentCourseUrl(url)
+    assessmentPath(url)?.let(::isDesktopAssessmentPath) == true || isDesktopAssessmentCourseUrl(url) || isDesktopExamUrl(url)
+
+internal fun isMobileExamUrl(url: String): Boolean =
+    assessmentPath(url)?.removePrefix("/exam-ans")?.removePrefix("/mooc-ans")?.startsWith("/exam/phone/") == true
+
+internal fun isDesktopExamUrl(url: String): Boolean {
+    val path = assessmentPath(url)?.removePrefix("/exam-ans")?.removePrefix("/mooc-ans") ?: return false
+    return path == "/exam/test" || path.startsWith("/exam/test/") || path.startsWith("/mooc2/exam/")
+}
 
 internal fun isDesktopAssessmentCourseUrl(url: String): Boolean = when (assessmentPath(url)) {
     DESKTOP_COURSE_PATH, "/mooc2-ans/mycourse/studentcourse", "/mooc-ans/mycourse/studentcourse" -> true

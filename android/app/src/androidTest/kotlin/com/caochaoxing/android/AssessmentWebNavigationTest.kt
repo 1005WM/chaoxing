@@ -6,6 +6,7 @@ package com.caochaoxing.android
 import android.graphics.Bitmap
 import android.os.SystemClock
 import android.os.ParcelFileDescriptor
+import android.os.Message
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
@@ -15,18 +16,23 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.webkit.WebChromeClient
 import androidx.activity.compose.setContent
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.caochaoxing.android.ui.screens.AssessmentWebScreen
 import com.caochaoxing.android.ui.screens.desktopAssessmentCourseFallback
+import com.caochaoxing.android.ui.screens.desktopAssessmentFallbackUrl
+import com.caochaoxing.core.model.ChaoxingAssessmentItem
+import com.caochaoxing.core.model.ChaoxingAssessmentKind
 import com.caochaoxing.android.ui.theme.CaochaoxingTheme
 import java.io.File
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.CopyOnWriteArrayList
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -39,6 +45,112 @@ class AssessmentWebNavigationTest {
 
     @Test
     fun desktopDetailFallsBackToTheSameMobileAssignment() = checkHomeworkNavigation(opensDetail = true)
+
+    @Test
+    fun mobileExamIdentitySurvivesPopupRefreshAndDesktopSwitch() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val app = instrumentation.targetContext.applicationContext as CaochaoxingApp
+        assumeTrue(app.appState.uiState.value.accounts.isEmpty())
+        val automation = instrumentation.uiAutomation
+        val mobile = "https://mooc1-api.chaoxing.com/exam-ans/exam/phone/task-exam?taskrefId=9&courseId=3&classId=2&cpi=7&enc=fixture"
+        val item = ChaoxingAssessmentItem(ChaoxingAssessmentKind.EXAM, "考试入口回归", statusText = "未参加", courseId = 3, classId = 2, taskUrl = mobile)
+        val desktop = checkNotNull(desktopAssessmentFallbackUrl(item, null))
+        val preview = "$mobile&view=preview"
+        val exams = "https://mooc1.chaoxing.com/exam-ans/exam/test?courseId=3&classId=2&cpi=7"
+        val paper = "https://mooc1.chaoxing.com/exam-ans/exam/test/reVersionTestStartNew?taskrefId=9&enc=fixture"
+        val popupAgents = CopyOnWriteArrayList<String>()
+        val ready = ArrayBlockingQueue<WebView>(1)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            fun installPages(view: WebView) {
+                val original = view.webViewClient
+                view.webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = original.shouldOverrideUrlLoading(view, request)
+                    override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) = original.onPageStarted(view, url, favicon)
+                    override fun onPageFinished(view: WebView, url: String) = original.onPageFinished(view, url)
+                    override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) = original.onReceivedError(view, request, error)
+                    override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
+                        val agent = request.requestHeaders.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value.orEmpty()
+                        val mobileAgent = agent.contains("ChaoXingStudy_")
+                        val body = when (request.url.toString()) {
+                            mobile -> if (mobileAgent) fixture("模拟手机考试入口", "考试入口回归", "<button id='preview' onclick=\"window.open('$preview','_blank')\">打开考试说明</button>")
+                                else fixture("只允许手机学习通APP考试", "", "")
+                            preview -> if (mobileAgent) fixture("模拟手机考试说明", "考试入口回归", "<p>仅检查导航，不开始真实考试</p>")
+                                else fixture("手机身份丢失", "", "")
+                            desktop -> fixture("模拟电脑版课程", "考试入口回归", "<a title='作业' data-url='wrong' href='https://mooc1.chaoxing.com/work/list'>作业</a> <a title='考试' data-url='$exams' href='$exams'>考试</a>")
+                            exams -> fixture("模拟电脑版考试列表", "考试入口回归", "<a id='paper' href='$paper'>查看考试说明</a>")
+                            paper -> fixture("模拟电脑版考试说明", "考试入口回归", "<p>同一份考试的电脑版入口</p>")
+                            else -> fixture("错误的入口", "", "")
+                        }
+                        return WebResourceResponse("text/html", "UTF-8", body.byteInputStream())
+                    }
+                }
+            }
+            scenario.onActivity { activity ->
+                val decor = activity.window.decorView
+                decor.viewTreeObserver.addOnGlobalLayoutListener(object : ViewTreeObserver.OnGlobalLayoutListener {
+                    override fun onGlobalLayout() {
+                        val web = decor.findWebView() ?: return
+                        decor.viewTreeObserver.removeOnGlobalLayoutListener(this)
+                        web.stopLoading()
+                        installPages(web)
+                        val original = checkNotNull(web.webChromeClient)
+                        web.webChromeClient = object : WebChromeClient() {
+                            override fun onCreateWindow(view: WebView, dialog: Boolean, gesture: Boolean, result: Message): Boolean {
+                                val created = original.onCreateWindow(view, dialog, gesture, result)
+                                (result.obj as? WebView.WebViewTransport)?.webView?.let { child ->
+                                    popupAgents += child.settings.userAgentString
+                                    installPages(child)
+                                }
+                                return created
+                            }
+                        }
+                        web.loadUrl(mobile)
+                        ready.offer(web)
+                    }
+                })
+                activity.setContent { CaochaoxingTheme { AssessmentWebScreen(app.appState, desktop, mobile, item.title, onBack = {}) } }
+            }
+            val web = checkNotNull(ready.poll(10, TimeUnit.SECONDS))
+            fun evaluate(script: String): String? {
+                val result = ArrayBlockingQueue<String>(1)
+                scenario.onActivity { web.evaluateJavascript(script) { result.offer(it ?: "null") } }
+                return result.poll(4, TimeUnit.SECONDS)
+            }
+            fun waitFor(script: String) {
+                val end = SystemClock.uptimeMillis() + 12_000
+                while (evaluate(script) != "true") {
+                    check(SystemClock.uptimeMillis() < end) { "Exam page not ready: $script / ${evaluate("document.body.innerText")}" }
+                    SystemClock.sleep(100)
+                }
+            }
+            fun click(description: String) {
+                var target = checkNotNull(automation.rootInActiveWindow.findDescription(description)) { "Missing $description" }
+                while (!target.isClickable) target = checkNotNull(target.parent)
+                assertTrue(target.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            }
+            fun capture(name: String) {
+                if (InstrumentationRegistry.getArguments().getString("capture") != "true") return
+                automation.waitForIdle(300, 3000)
+                val bitmap = checkNotNull(automation.takeScreenshot())
+                File(app.cacheDir, "assessment-exam-$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                bitmap.recycle()
+            }
+            waitFor("document.querySelector('h1')?.textContent === '模拟手机考试入口' && navigator.userAgent.includes('ChaoXingStudy_')")
+            capture("mobile")
+            evaluate("document.getElementById('preview').click()")
+            waitFor("document.querySelector('h1')?.textContent === '模拟手机考试说明'")
+            assertTrue(popupAgents.isNotEmpty() && popupAgents.all { it.contains("ChaoXingStudy_") })
+            click("刷新页面")
+            waitFor("location.href === '$preview' && document.querySelector('h1')?.textContent === '模拟手机考试说明'")
+            click("切换到电脑版")
+            waitFor("document.querySelector('h1')?.textContent === '模拟电脑版考试列表' && navigator.userAgent.includes('Windows NT') && !navigator.userAgent.includes('ChaoXingStudy_')")
+            capture("desktop")
+            evaluate("document.getElementById('paper').click()")
+            waitFor("location.href === '$paper' && document.querySelector('h1')?.textContent === '模拟电脑版考试说明'")
+            click("切换到手机版")
+            waitFor("location.href === '$mobile' && document.querySelector('h1')?.textContent === '模拟手机考试入口' && navigator.userAgent.includes('ChaoXingStudy_')")
+        }
+    }
 
     private fun checkHomeworkNavigation(opensDetail: Boolean) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()

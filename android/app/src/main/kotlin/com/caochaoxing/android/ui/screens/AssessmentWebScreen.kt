@@ -96,9 +96,16 @@ private const val DESKTOP_USER_AGENT =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
         "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
-private const val OPEN_COURSE_HOMEWORK_JS = """
+internal fun assessmentMobileUserAgent(browserUserAgent: String, clientUserAgent: String): String {
+    val client = clientUserAgent.trim()
+    if (client.isEmpty()) return browserUserAgent
+    // API 的 Dalvik 标识不能代替浏览器内核标识，网页同时需要浏览器能力与客户端信息。
+    return if (client.startsWith("Mozilla/", ignoreCase = true)) client else "$browserUserAgent $client"
+}
+
+private fun openCourseAssessmentScript(exam: Boolean): String = """
 (function() {
-  var tab = document.querySelector('[title="作业"][data-url], [aria-label="作业"][data-url]');
+  var tab = document.querySelector('[title="${if (exam) "考试" else "作业"}"][data-url], [aria-label="${if (exam) "考试" else "作业"}"][data-url]');
   if (!tab) return false;
   tab.click();
   return true;
@@ -143,12 +150,14 @@ fun AssessmentWebScreen(
     val context = LocalContext.current
     val hasMobileVariant = !mobileUrl.isNullOrBlank() && mobileUrl != url && !isDesktopAssessmentUrl(mobileUrl)
     val opensHomework = remember(url) { isHomeworkDetailUrl(url) }
+    val opensExam = remember(url, mobileUrl) { isMobileExamUrl(mobileUrl ?: url) || isDesktopExamUrl(url) }
+    val currentOpensExam by rememberUpdatedState(opensExam)
     // 单项电脑版作业页默认进电脑版；课程入口/列表回退则默认进手机版，避免一开始就是易白页的列表。
     var desktopMode by remember(url) { mutableStateOf(isIndividualDesktopAssessmentUrl(url)) }
     val currentDesktopMode by rememberUpdatedState(desktopMode)
     val currentDesktopCourseFallback by rememberUpdatedState(remember(url) { desktopAssessmentCourseFallback(url) })
     var triedDesktopCourse by remember(url) { mutableStateOf(false) }
-    var openedHomeworkTab by remember(url) { mutableStateOf(false) }
+    var openedAssessmentTab by remember(url) { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var redirectedToMobile by remember { mutableStateOf(false) }
@@ -240,6 +249,9 @@ fun AssessmentWebScreen(
                     val child = WebView(main.context).apply {
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
+                        settings.userAgentString = main.settings.userAgentString
+                        settings.useWideViewPort = main.settings.useWideViewPort
+                        settings.loadWithOverviewMode = main.settings.loadWithOverviewMode
                         webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(
                                 view: WebView,
@@ -288,9 +300,9 @@ fun AssessmentWebScreen(
                     fun isCurrentPage(): Boolean = currentDesktopMode && view.isAttachedToWindow &&
                         version == navigationVersion && view.url == url && errorMessage == null
 
-                    if (!openedHomeworkTab && isDesktopAssessmentCourseUrl(url)) {
-                        view.evaluateJavascript(OPEN_COURSE_HOMEWORK_JS) { opened ->
-                            if (opened == "true") openedHomeworkTab = true
+                    if (!openedAssessmentTab && isDesktopAssessmentCourseUrl(url)) {
+                        view.evaluateJavascript(openCourseAssessmentScript(currentOpensExam)) { opened ->
+                            if (opened == "true") openedAssessmentTab = true
                         }
                     }
                     view.evaluateJavascript(CHECK_DESKTOP_LAYOUT_JS) { empty ->
@@ -326,7 +338,7 @@ fun AssessmentWebScreen(
 
     fun applyMode(desktop: Boolean) {
         webView.settings.apply {
-            userAgentString = if (desktop) DESKTOP_USER_AGENT else defaultUserAgent
+            userAgentString = if (desktop) DESKTOP_USER_AGENT else assessmentMobileUserAgent(defaultUserAgent, appState.uiState.value.currentUserAgent)
             useWideViewPort = desktop
             loadWithOverviewMode = desktop
             builtInZoomControls = desktop
@@ -350,7 +362,7 @@ fun AssessmentWebScreen(
     LaunchedEffect(url, mobileUrl, desktopMode) {
         val target = if (desktopMode) url else (mobileUrl ?: url)
         triedDesktopCourse = false
-        openedHomeworkTab = false
+        openedAssessmentTab = false
         redirectedToMobile = false
         if (!isAllowedAssessmentUrl(target)) {
             blocked = true

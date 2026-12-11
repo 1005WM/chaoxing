@@ -9,6 +9,7 @@ import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.*
@@ -27,8 +28,10 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.caochaoxing.android.ui.theme.CxPalette
 import com.caochaoxing.core.crypto.LatLon
 import org.json.JSONObject
+import java.io.IOException
 
-internal const val LOCATION_MAP_URL = "file:///android_asset/leaflet_picker.html"
+internal const val LOCATION_MAP_ORIGIN = "https://appassets.androidplatform.net"
+internal const val LOCATION_MAP_URL = "$LOCATION_MAP_ORIGIN/assets/leaflet_picker.html"
 
 /** 坐标均为 WGS-84，转换与保存由调用方负责。 */
 internal class LocationMapController(
@@ -58,6 +61,24 @@ internal class LocationMapController(
         settings.setSupportMultipleWindows(false)
         settings.userAgentString += " CaochaoxingMap/1.0 (+https://github.com/1005WM/chaoxing)"
         webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                if (request.url.scheme != "https" || request.url.host != "appassets.androidplatform.net") return null
+                // 用本地 HTTPS 来源发送真实 Referer；file:// 瓦片请求会被 OSM 以拒绝图片响应。
+                val asset = request.url.path.orEmpty().removePrefix("/assets/")
+                val mime = when (asset) {
+                    "leaflet_picker.html" -> "text/html"
+                    "leaflet/leaflet.js" -> "application/javascript"
+                    "leaflet/leaflet.css" -> "text/css"
+                    "leaflet/images/layers.png", "leaflet/images/layers-2x.png",
+                    "leaflet/images/marker-icon.png", "leaflet/images/marker-icon-2x.png",
+                    "leaflet/images/marker-shadow.png" -> "image/png"
+                    else -> null
+                }
+                val content = try { if (mime == null) null else context.assets.open(asset) } catch (_: IOException) { null }
+                return if (content != null) WebResourceResponse(mime, if (mime == "image/png") null else "UTF-8", content)
+                else WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", emptyMap(), byteArrayOf().inputStream())
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
                 request.url.toString() != LOCATION_MAP_URL
 

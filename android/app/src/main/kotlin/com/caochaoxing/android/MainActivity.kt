@@ -211,7 +211,7 @@ private object CxRoutes {
         }.getOrDefault("")
 }
 
-/** 作业优先打开电脑版作业页，考试使用原链接。 */
+/** 作业优先打开电脑版单项页；考试保留手机入口，并提供电脑版课程考试入口。 */
 private fun openAssessmentPage(
     navController: androidx.navigation.NavHostController,
     item: ChaoxingAssessmentItem,
@@ -219,7 +219,7 @@ private fun openAssessmentPage(
     onMissingLink: () -> Unit,
 ) {
     val raw = assessmentItemUrl(item) ?: return onMissingLink()
-    // 单项电脑版页优先；拿不到时退回电脑版课程作业入口，保证「电脑版/手机版」切换按钮不消失。
+    // 没有单项电脑版链接时，从课程页面取得当前会话的作业或考试入口。
     val desktop = desktopAssessmentUrl(item, course?.cpi) ?: desktopAssessmentFallbackUrl(item, course)
     navController.navigate(CxRoutes.assessmentWeb(desktop ?: raw, raw.takeIf { desktop != null && desktop != raw }, item.title))
 }
