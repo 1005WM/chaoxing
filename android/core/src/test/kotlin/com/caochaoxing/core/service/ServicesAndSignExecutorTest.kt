@@ -17,6 +17,8 @@ import com.caochaoxing.core.model.ChaoxingSignType
 import com.caochaoxing.core.model.ChaoxingStoredCookie
 import com.caochaoxing.core.model.CoordinateSystem
 import com.caochaoxing.core.network.ChaoxingHttpClient
+import com.caochaoxing.core.util.ChaoxingDiagnostics
+import com.caochaoxing.core.signer.ChaoxingSignOutcome
 import com.caochaoxing.core.signer.ChaoxingSignExecutor
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonNull
@@ -41,6 +43,147 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 
 class ServicesAndSignExecutorTest {
+    @Test
+    fun `face failure confirmation stops after one retry and never reports success`() = runBlocking {
+        withServer(handler = { MockResponse().setBody("faceFail_2") }) { _, endpoints, recorded ->
+            val client = ChaoxingHttpClient.createForLoopbackTesting(syntheticSession())
+            try {
+                val failure = assertSuspendsThrows<ChaoxingError.FaceError> {
+                    ChaoxingSignExecutor.submitSign(endpoints, client, syntheticActivity(), listOf("activeId" to "9001"))
+                }
+                assertTrue(failure.message.contains("活体检测失败"))
+                assertEquals(2, recorded.size)
+                assertEquals("1", recorded.last().formValue("faceFailConfirmed"))
+            } finally {
+                client.invalidate()
+            }
+        }
+    }
+
+    @Test
+    fun `fetchSignDetail re-authenticates once on 403 and parses string-typed IDs`() = runBlocking {
+        val detailAttempts = AtomicInteger(0)
+        val loginCalls = AtomicInteger(0)
+        withServer(
+            handler = { req ->
+                when (req.requestUrl?.encodedPath) {
+                    "/v2/apis/active/getPPTActiveInfo" -> {
+                        if (detailAttempts.getAndIncrement() == 0) {
+                            MockResponse().setResponseCode(403).setBody("Forbidden")
+                        } else {
+                            MockResponse().setBody(
+                                """
+                                {
+                                  "result": true,
+                                  "data": {
+                                    "otherId": "2",
+                                    "name": "动态二维码签到",
+                                    "clazzid": "654321",
+                                    "courseId": "987654",
+                                    "ifopenAddress": "1",
+                                    "ifrefreshewm": "1",
+                                    "locationLatitude": "39.908722",
+                                    "locationLongitude": "116.397499",
+                                    "locationRange": "200"
+                                  }
+                                }
+                                """.trimIndent(),
+                            )
+                        }
+                    }
+
+                    "/fanyalogin" -> {
+                        loginCalls.incrementAndGet()
+                        MockResponse()
+                            .addHeader("Set-Cookie", "UID=1001; Path=/")
+                            .setBody("""{"status":true}""")
+                    }
+
+                    "/apis/login/userLogin4Uname.do" -> {
+                        MockResponse().setBody(
+                            """{"msg":{"uid":1001,"puid":2002,"fid":3003,"name":"测试用户","uname":"u","pic":"","schoolname":"示例学校"}}""",
+                        )
+                    }
+
+                    else -> MockResponse().setResponseCode(404)
+                }
+            },
+        ) { _, endpoints, _ ->
+            val client = ChaoxingHttpClient.createForLoopbackTesting(syntheticSession())
+            try {
+                val (activity, detail) = ChaoxingActivityService.buildActivityAndDetailFromQrCode(
+                    endpoints,
+                    client,
+                    ChaoxingQrCodeParseResult(aid = 505L, code = "c1", enc = "e1"),
+                )
+                assertEquals(1, loginCalls.get())
+                assertEquals(2, detailAttempts.get())
+                assertEquals(505L, activity.id)
+                assertEquals(654321, activity.classId)
+                assertEquals(987654L, activity.courseId)
+                assertTrue(detail.isPositionRequired)
+                assertTrue(detail.isRefreshQRCode)
+                assertEquals(200, detail.targetLocation?.rangeMeters)
+                assertEquals(39.908722, detail.targetLocation?.latitude ?: 0.0, 1e-6)
+            } finally {
+                client.invalidate()
+            }
+        }
+    }
+
+    @Test
+    fun `preSign accepts QR scan page marker and face sign sends referer faceCode and retries faceFail`() = runBlocking {
+        val signCalls = AtomicInteger(0)
+        withServer(
+            handler = { req ->
+                when (req.requestUrl?.encodedPath) {
+                    "/newsign/preSign" -> MockResponse().setBody("<html><body><div>扫一扫</div></body></html>")
+                    "/pptSign/analysis", "/pptSign/analysis2" -> successfulAnalysisResponse(req)!!
+                    "/pptSign/check-face-result" -> MockResponse().setBody("""{"enc":"face-enc-2026","code":"fc-7788"}""")
+                    "/pptSign/stuSignajax" -> {
+                        if (signCalls.incrementAndGet() == 1) {
+                            MockResponse().setBody("faceFail_2")
+                        } else {
+                            MockResponse().setBody("success")
+                        }
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            },
+        ) { _, endpoints, recorded ->
+            val client = ChaoxingHttpClient.createForLoopbackTesting(syntheticSession())
+            try {
+                val activity = syntheticActivity(id = 9001L)
+                assertEquals(
+                    ChaoxingSignActivityStatus.READY_TO_SIGN,
+                    ChaoxingSignExecutor.preSign(endpoints, client, activity),
+                )
+                val outcome = ChaoxingSignExecutor.signQrCode(
+                    endpoints = endpoints,
+                    client = client,
+                    activity = activity,
+                    qrResult = ChaoxingQrCodeParseResult(aid = 9001L, code = "c1", enc = "qr-enc"),
+                    faceImageObjectId = "face-obj-2026",
+                )
+                assertTrue(outcome.success)
+                val faceReq = recorded.first { it.path == "/pptSign/check-face-result" }
+                assertTrue(faceReq.headers["Referer"].orEmpty().contains("/newsign/preSign"))
+
+                val signReqs = recorded.filter { it.path == "/pptSign/stuSignajax" }
+                assertEquals(2, signReqs.size)
+                assertEquals("face-enc-2026", signReqs[0].formValue("faceEnc"))
+                assertEquals("fc-7788", signReqs[0].formValue("faceCode"))
+                assertEquals("0", signReqs[0].formValue("faceFailConfirmed"))
+                assertNull(signReqs[0].formValue("faceFailCode"))
+
+                assertEquals("2", signReqs[1].formValue("faceFailCode"))
+                assertEquals("1", signReqs[1].formValue("faceFailConfirmed"))
+            } finally {
+                client.invalidate()
+            }
+        }
+    }
+
     @Test
     fun `school switch clears cached cloud token`() {
         val client = ChaoxingHttpClient.createForLoopbackTesting(syntheticSession())
@@ -330,7 +473,6 @@ class ServicesAndSignExecutorTest {
             Triple("同一设备不允许重复签到", "photo", null),
             Triple("签到环境异常，请联系老师", "photo", null),
             Triple("validate_new-token", "photo", null),
-            Triple("签到环境异常，请重新进入签到页", null, null),
             Triple("签到环境异常，请重新进入签到页", "photo", "used-validation"),
         )) {
             withServer(handler = { MockResponse().setBody(message) }) { _, endpoints, recorded ->
@@ -341,6 +483,194 @@ class ServicesAndSignExecutorTest {
                     assertEquals(listOf("/pptSign/stuSignajax"), recorded.map { it.path })
                 } finally { client.invalidate() }
             }
+        }
+    }
+
+    private val environmentSignKinds = listOf("click", "photo", "location", "qr", "gesture", "code")
+
+    private suspend fun environmentSign(
+        kind: String,
+        endpoints: ChaoxingEndpoints,
+        client: ChaoxingHttpClient,
+        validate: String? = null,
+        enc2: String? = null,
+        faceObjectId: String? = null,
+    ): ChaoxingSignOutcome {
+        val location = ChaoxingLocationSignInfo(10.123456, 20.123456, "Synthetic location", false)
+        return when (kind) {
+            "click", "photo" -> ChaoxingSignExecutor.signPhotoOrClick(
+                endpoints, client, syntheticActivity(otherId = "0"),
+                if (kind == "photo") "already-uploaded-photo" else null, validate, enc2,
+            )
+            "location" -> ChaoxingSignExecutor.signLocation(
+                endpoints, client, syntheticActivity(otherId = "4"), location, faceObjectId, validate, enc2,
+            )
+            "qr" -> ChaoxingSignExecutor.signQrCode(
+                endpoints, client, syntheticActivity(otherId = "2"),
+                ChaoxingQrCodeParseResult(9001L, "qr-code", "qr-enc"), location, faceObjectId, validate, enc2,
+            )
+            "gesture", "code" -> ChaoxingSignExecutor.signCodeOrGesture(
+                endpoints, client, syntheticActivity(otherId = if (kind == "gesture") "3" else "5"),
+                "12345", location, validate, enc2,
+            )
+            else -> error("Unknown synthetic sign kind")
+        }
+    }
+
+    @Test
+    fun `all sign types follow environment rejection with one full preparation and ajax resubmission`() = runBlocking {
+        for (kind in environmentSignKinds) {
+            val submissions = AtomicInteger()
+            withServer(handler = { request ->
+                when (request.requestUrl?.encodedPath) {
+                    "/pptSign/stuSignajax" -> MockResponse().setBody(
+                        if (submissions.incrementAndGet() == 1) "签到环境异常，请重新进入签到页。" else "success",
+                    )
+                    "/newsign/preSign" -> MockResponse().setBody("signstatus=0;")
+                        .addHeader("Set-Cookie", "prepared=yes; Path=/; HttpOnly")
+                    else -> successfulAnalysisResponse(request) ?: MockResponse().setResponseCode(404)
+                }
+            }) { _, endpoints, recorded ->
+                val client = ChaoxingHttpClient.createForLoopbackTesting(syntheticSession())
+                try {
+                    assertTrue(environmentSign(kind, endpoints, client).success, kind)
+                    assertEquals(listOf("/pptSign/stuSignajax", "/newsign/preSign", "/pptSign/analysis", "/pptSign/analysis2", "/pptSign/stuSignajax"), recorded.map { it.path }, kind)
+                    val requests = recorded.filter { it.path == "/pptSign/stuSignajax" }
+                    assertEquals(requests.first().body, requests.last().body, kind)
+                    assertTrue(requests.last().headers["Cookie"].orEmpty().contains("prepared=yes"), kind)
+                    assertTrue(requests.all { it.method == "POST" && it.queryPairs.isEmpty() &&
+                        it.headers["Referer"].orEmpty().contains("activePrimaryId=9001") &&
+                        it.headers["X-Requested-With"] == "XMLHttpRequest" }, kind)
+                } finally { client.invalidate() }
+            }
+        }
+    }
+
+    @Test
+    fun `environment recovery stops on terminal status preparation failure repeated rejection or new captcha`() = runBlocking {
+        for (kind in environmentSignKinds) {
+            for (mode in listOf("rejected-again", "already-signed", "expired", "analysis-failed", "analysis2-failed", "captcha")) {
+                val submissions = AtomicInteger()
+                withServer(handler = { request ->
+                    when (request.requestUrl?.encodedPath) {
+                        "/pptSign/stuSignajax" -> MockResponse().setBody(
+                            if (submissions.incrementAndGet() == 1 || mode == "rejected-again") "签到环境异常，请重新进入签到页"
+                            else "validate_new-challenge",
+                        )
+                        "/newsign/preSign" -> MockResponse().setBody(when (mode) {
+                            "already-signed" -> "signstatus=1;"
+                            "expired" -> "下次早点哦"
+                            else -> "signstatus=0;"
+                        })
+                        "/pptSign/analysis" -> if (mode == "analysis-failed") MockResponse().setResponseCode(503)
+                            else successfulAnalysisResponse(request)!!
+                        "/pptSign/analysis2" -> if (mode == "analysis2-failed") MockResponse().setResponseCode(503)
+                            else successfulAnalysisResponse(request)!!
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }) { _, endpoints, recorded ->
+                    val client = ChaoxingHttpClient.createForLoopbackTesting(syntheticSession())
+                    try {
+                        val result = runCatching { environmentSign(kind, endpoints, client) }
+                        val failure = result.exceptionOrNull()
+                        assertTrue(result.isFailure, "$kind $mode")
+                        when (mode) {
+                            "rejected-again" -> assertTrue(failure is ChaoxingError.ServerMessage)
+                            "already-signed" -> assertTrue(failure is ChaoxingError.AlreadySigned)
+                            "expired" -> assertTrue(failure is ChaoxingError.SignExpired)
+                            "analysis-failed", "analysis2-failed" -> assertTrue(failure is ChaoxingError.NetworkError)
+                            "captcha" -> assertEquals("new-challenge", (failure as ChaoxingError.CaptchaRequired).enc2)
+                        }
+                        assertEquals(if (mode in listOf("rejected-again", "captcha")) 2 else 1, submissions.get(), "$kind $mode")
+                        assertEquals(1, recorded.count { it.path == "/newsign/preSign" })
+                    } finally { client.invalidate() }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `used captcha proof and other rejections never cause an environment retry`() = runBlocking {
+        for (kind in environmentSignKinds) {
+            for ((message, validate, enc2) in listOf(
+                Triple("签到环境异常，请重新进入签到页", "used-validate", null),
+                Triple("签到环境异常，请重新进入签到页", null, "used-enc2"),
+                Triple("签到环境异常，请联系老师", null, null),
+                Triple("validate_new-challenge", null, null),
+                Triple("errorLocation_25", null, null),
+                Triple("fail-need-qrcode", null, null),
+                Triple("同一设备不允许重复签到", null, null),
+            )) {
+                withServer(handler = { MockResponse().setBody(message) }) { _, endpoints, recorded ->
+                    val client = ChaoxingHttpClient.createForLoopbackTesting(syntheticSession())
+                    try {
+                        assertTrue(runCatching { environmentSign(kind, endpoints, client, validate, enc2) }.isFailure)
+                        assertEquals(listOf("/pptSign/stuSignajax"), recorded.map { it.path }, kind)
+                    } finally { client.invalidate() }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `location and qr recovery renew face proof after preparing again`() = runBlocking {
+        for (kind in listOf("location", "qr")) {
+            val checks = AtomicInteger()
+            val submissions = AtomicInteger()
+            withServer(handler = { request ->
+                when (request.requestUrl?.encodedPath) {
+                    "/pptSign/check-face-result" -> {
+                        val generation = checks.incrementAndGet()
+                        MockResponse().setBody("""{"enc":"face-enc-$generation","code":"face-code-$generation"}""")
+                    }
+                    "/pptSign/stuSignajax" -> MockResponse().setBody(
+                        if (submissions.incrementAndGet() == 1) "签到环境异常，请重新进入签到页" else "success",
+                    )
+                    "/newsign/preSign" -> MockResponse().setBody("signstatus=0;")
+                    else -> successfulAnalysisResponse(request) ?: MockResponse().setResponseCode(404)
+                }
+            }) { _, endpoints, recorded ->
+                val client = ChaoxingHttpClient.createForLoopbackTesting(syntheticSession())
+                try {
+                    assertTrue(environmentSign(kind, endpoints, client, faceObjectId = "synthetic-face-id").success)
+                    val requests = recorded.filter { it.path == "/pptSign/stuSignajax" }
+                    assertEquals(2, checks.get())
+                    assertEquals("face-enc-1", requests.first().formValue("faceEnc"))
+                    assertEquals("face-enc-2", requests.last().formValue("faceEnc"))
+                    assertEquals("face-code-2", requests.last().formValue("faceCode"))
+                } finally { client.invalidate() }
+            }
+        }
+    }
+
+    @Test
+    fun `environment recovery rebuilds form and referer after session refresh`() = runBlocking {
+        val submissions = AtomicInteger()
+        val preparations = AtomicInteger()
+        withServer(handler = { request ->
+            when (request.requestUrl?.encodedPath) {
+                "/pptSign/stuSignajax" -> MockResponse().setBody(
+                    if (submissions.incrementAndGet() == 1) "签到环境异常，请重新进入签到页" else "success",
+                )
+                "/newsign/preSign" -> if (preparations.incrementAndGet() == 1) MockResponse().setResponseCode(401)
+                    else MockResponse().setBody("signstatus=0;")
+                "/fanyalogin" -> MockResponse().setBody("""{"status":true}""")
+                "/apis/login/userLogin4Uname.do" -> MockResponse().setBody(
+                    """{"msg":{"uid":1001,"puid":9002,"fid":3003,"name":"Refreshed User"}}""",
+                )
+                else -> successfulAnalysisResponse(request) ?: MockResponse().setResponseCode(404)
+            }
+        }) { _, endpoints, recorded ->
+            val client = ChaoxingHttpClient.createForLoopbackTesting(syntheticSession())
+            try {
+                assertTrue(environmentSign("location", endpoints, client).success)
+                val requests = recorded.filter { it.path == "/pptSign/stuSignajax" }
+                assertEquals("2002", requests.first().formValue("uid"))
+                assertEquals("9002", requests.last().formValue("uid"))
+                assertEquals("Refreshed User", requests.last().formValue("name"))
+                assertTrue(requests.last().headers["Referer"].orEmpty().contains("uid=9002"))
+                assertEquals(2, requests.size)
+            } finally { client.invalidate() }
         }
     }
 
@@ -419,8 +749,7 @@ class ServicesAndSignExecutorTest {
                     "1" -> MockResponse().setBody("""{"primaryAttend":{"status":1}}""")
                     "2" -> MockResponse().setBody("<html>下次早点哦</html>")
                     "3" -> MockResponse().setBody("校验失败，未查询到活动数据")
-                    // 新版定位签到的预签到响应可能没有 activePrimaryId / primaryAttend 旧标记，
-                    // 仍应视为可签到，由后续签到接口确认最终状态。
+                    // Maintenance HTML must not be accepted as a sign page.
                     "4" -> MockResponse().setBody("<html>maintenance</html>")
                     else -> MockResponse().setResponseCode(401)
                 }
@@ -439,11 +768,9 @@ class ServicesAndSignExecutorTest {
                 assertSuspendsThrows<ChaoxingError.NoPermission> {
                     ChaoxingSignExecutor.preSign(endpoints, client, syntheticActivity(id = 3L))
                 }
-                // 缺少旧标记不再抛“预签到响应不是可识别的活动页面”。
-                assertEquals(
-                    ChaoxingSignActivityStatus.READY_TO_SIGN,
-                    ChaoxingSignExecutor.preSign(endpoints, client, syntheticActivity(id = 4L)),
-                )
+                assertSuspendsThrows<ChaoxingError.ParseFailed> {
+                    ChaoxingSignExecutor.preSign(endpoints, client, syntheticActivity(id = 4L))
+                }
                 // activePrimaryId=5 returns 401 -> reLogin fails because /fanyalogin also returns 401 -> NetworkError
                 assertSuspendsThrows<ChaoxingError.NetworkError> {
                     ChaoxingSignExecutor.preSign(endpoints, client, syntheticActivity(id = 5L))
@@ -789,6 +1116,7 @@ class ServicesAndSignExecutorTest {
             "success2",
             "您已签到过了",
             "签到失败，请重新扫描。",
+            "fail-need-qrcode",
             "[face]人脸未通过",
             "errorLocation_128.4",
             "同一设备不允许重复签到",
@@ -805,48 +1133,52 @@ class ServicesAndSignExecutorTest {
             val client = ChaoxingHttpClient.createForLoopbackTesting(syntheticSession())
             try {
                 val captchaWithEnc2 = assertSuspendsThrows<ChaoxingError.CaptchaRequired> {
-                    ChaoxingSignExecutor.submitSign(endpoints, client, listOf("activeId" to "1"))
+                    ChaoxingSignExecutor.submitSign(endpoints, client, syntheticActivity(id = 1L), listOf("activeId" to "1"))
                 }
                 assertEquals("myEnc2", captchaWithEnc2.enc2)
+                assertTrue(ChaoxingDiagnostics.snapshot().none { it.message.contains("myEnc2") })
 
                 val captchaWithoutEnc2 = assertSuspendsThrows<ChaoxingError.CaptchaRequired> {
-                    ChaoxingSignExecutor.submitSign(endpoints, client, listOf("activeId" to "1"))
+                    ChaoxingSignExecutor.submitSign(endpoints, client, syntheticActivity(id = 1L), listOf("activeId" to "1"))
                 }
                 assertNull(captchaWithoutEnc2.enc2)
 
-                val ok = ChaoxingSignExecutor.submitSign(endpoints, client, listOf("activeId" to "1"))
+                val ok = ChaoxingSignExecutor.submitSign(endpoints, client, syntheticActivity(id = 1L), listOf("activeId" to "1"))
                 assertTrue(ok.success)
                 assertEquals("签到成功", ok.message)
 
                 assertSuspendsThrows<ChaoxingError.SignAlreadyEnded> {
-                    ChaoxingSignExecutor.submitSign(endpoints, client, listOf("activeId" to "1"))
+                    ChaoxingSignExecutor.submitSign(endpoints, client, syntheticActivity(id = 1L), listOf("activeId" to "1"))
                 }
                 assertSuspendsThrows<ChaoxingError.AlreadySigned> {
-                    ChaoxingSignExecutor.submitSign(endpoints, client, listOf("activeId" to "1"))
+                    ChaoxingSignExecutor.submitSign(endpoints, client, syntheticActivity(id = 1L), listOf("activeId" to "1"))
                 }
                 assertSuspendsThrows<ChaoxingError.QrCodeExpired> {
-                    ChaoxingSignExecutor.submitSign(endpoints, client, listOf("activeId" to "1"))
+                    ChaoxingSignExecutor.submitSign(endpoints, client, syntheticActivity(id = 1L), listOf("activeId" to "1"))
+                }
+                assertSuspendsThrows<ChaoxingError.QrCodeExpired> {
+                    ChaoxingSignExecutor.submitSign(endpoints, client, syntheticActivity(id = 1L), listOf("activeId" to "1"))
                 }
                 val face1 = assertSuspendsThrows<ChaoxingError.FaceError> {
-                    ChaoxingSignExecutor.submitSign(endpoints, client, listOf("activeId" to "1"))
+                    ChaoxingSignExecutor.submitSign(endpoints, client, syntheticActivity(id = 1L), listOf("activeId" to "1"))
                 }
                 assertEquals("人脸未通过", face1.message)
 
                 val wrongPos = assertSuspendsThrows<ChaoxingError.WrongPosition> {
-                    ChaoxingSignExecutor.submitSign(endpoints, client, listOf("activeId" to "1"))
+                    ChaoxingSignExecutor.submitSign(endpoints, client, syntheticActivity(id = 1L), listOf("activeId" to "1"))
                 }
                 assertEquals(128.4, wrongPos.distanceMeters)
 
                 assertSuspendsThrows<ChaoxingError.DeviceDuplicated> {
-                    ChaoxingSignExecutor.submitSign(endpoints, client, listOf("activeId" to "1"))
+                    ChaoxingSignExecutor.submitSign(endpoints, client, syntheticActivity(id = 1L), listOf("activeId" to "1"))
                 }
                 val face2 = assertSuspendsThrows<ChaoxingError.FaceError> {
-                    ChaoxingSignExecutor.submitSign(endpoints, client, listOf("activeId" to "1"))
+                    ChaoxingSignExecutor.submitSign(endpoints, client, syntheticActivity(id = 1L), listOf("activeId" to "1"))
                 }
                 assertTrue(face2.message.contains("checkFace_42"))
 
                 val serverMsg = assertSuspendsThrows<ChaoxingError.ServerMessage> {
-                    ChaoxingSignExecutor.submitSign(endpoints, client, listOf("activeId" to "1"))
+                    ChaoxingSignExecutor.submitSign(endpoints, client, syntheticActivity(id = 1L), listOf("activeId" to "1"))
                 }
                 assertEquals("自定义异常消息", serverMsg.message)
             } finally {
@@ -892,26 +1224,30 @@ class ServicesAndSignExecutorTest {
                 assertTrue(outcome.success)
 
                 val signReq = recorded.last { it.path == "/pptSign/stuSignajax" }
-                assertEquals("39.908722", signReq.queryValue("latitude"))
-                assertEquals("116.397499", signReq.queryValue("longitude"))
-                assertNotEquals("-1", signReq.queryValue("latitude"))
-                assertNotEquals("-1", signReq.queryValue("longitude"))
-                assertEquals("qr-enc+1", signReq.queryValue("enc"))
-                assertEquals("val+1", signReq.queryValue("validate"))
-                assertEquals("enc2-val", signReq.queryValue("enc2"))
-                assertEquals("face-enc-xyz", signReq.queryValue("faceEnc"))
-                assertEquals("face-obj-1", signReq.queryValue("currentFaceId"))
-                assertTrue(signReq.rawPath.contains("name=A%2BB"))
-                assertTrue(signReq.rawPath.contains("validate=val%2B1"))
+                assertEquals("POST", signReq.method)
+                assertTrue(signReq.queryPairs.isEmpty())
+                assertEquals("XMLHttpRequest", signReq.headers["X-Requested-With"])
+                assertTrue(signReq.headers["Referer"].orEmpty().contains("activePrimaryId=9001"))
+                assertEquals("39.908722", signReq.formValue("latitude"))
+                assertEquals("116.397499", signReq.formValue("longitude"))
+                assertNotEquals("-1", signReq.formValue("latitude"))
+                assertNotEquals("-1", signReq.formValue("longitude"))
+                assertEquals("qr-enc+1", signReq.formValue("enc"))
+                assertEquals("val+1", signReq.formValue("validate"))
+                assertEquals("enc2-val", signReq.formValue("enc2"))
+                assertEquals("face-enc-xyz", signReq.formValue("faceEnc"))
+                assertEquals("face-obj-1", signReq.formValue("currentFaceId"))
+                assertTrue(signReq.body.contains("name=A%2BB"))
+                assertTrue(signReq.body.contains("validate=val%2B1"))
 
-                val locationJson = parseJsonObjectOrNull(signReq.queryValue("location").orEmpty())!!
+                val locationJson = parseJsonObjectOrNull(signReq.formValue("location").orEmpty())!!
                 assertEquals(1, locationJson.numberIntOrNull("result"))
                 assertEquals(39.908722, locationJson.numberDoubleOrNull("latitude")!!, 1e-6)
                 assertEquals(116.397499, locationJson.numberDoubleOrNull("longitude")!!, 1e-6)
                 assertEquals("北京市东城区天安门", locationJson.stringOnlyOrNull("address"))
                 assertNull(locationJson["mockData"])
 
-                val locationResultJson = parseJsonObjectOrNull(signReq.queryValue("locationResult").orEmpty())!!
+                val locationResultJson = parseJsonObjectOrNull(signReq.formValue("locationResult").orEmpty())!!
                 assertEquals(1, locationResultJson.numberIntOrNull("result"))
                 assertEquals(39.908722, locationResultJson.numberDoubleOrNull("latitude")!!, 1e-6)
                 assertEquals(116.397499, locationResultJson.numberDoubleOrNull("longitude")!!, 1e-6)
@@ -926,10 +1262,10 @@ class ServicesAndSignExecutorTest {
                     location = null,
                 )
                 val noLocReq = recorded.last { it.path == "/pptSign/stuSignajax" }
-                assertEquals("-1", noLocReq.queryValue("latitude"))
-                assertEquals("-1", noLocReq.queryValue("longitude"))
-                assertNull(noLocReq.queryValue("location"))
-                assertNull(noLocReq.queryValue("locationResult"))
+                assertEquals("-1", noLocReq.formValue("latitude"))
+                assertEquals("-1", noLocReq.formValue("longitude"))
+                assertNull(noLocReq.formValue("location"))
+                assertNull(noLocReq.formValue("locationResult"))
 
                 // Mismatched aid rejected before any HTTP call
                 val countBefore = recorded.size
@@ -1027,7 +1363,7 @@ class ServicesAndSignExecutorTest {
 
         // Password length validation
         assertSuspendsThrows<ChaoxingError.InvalidInput> {
-            ChaoxingAuthService.login(phoneNumber = "13800000001", password = "short")
+            ChaoxingAuthService.login(phoneNumber = "13800000001", password = "x".repeat(129))
         }
     }
 
@@ -1304,8 +1640,8 @@ class ServicesAndSignExecutorTest {
                     ).success,
                 )
                 val locReq = recorded.last { it.path == "/pptSign/stuSignajax" }
-                assertEquals("face-enc-token", locReq.queryValue("faceEnc"))
-                assertEquals("人民广场", locReq.queryValue("address"))
+                assertEquals("face-enc-token", locReq.formValue("faceEnc"))
+                assertEquals("人民广场", locReq.formValue("address"))
 
                 assertTrue(
                     ChaoxingSignExecutor.signCodeOrGesture(
@@ -1317,8 +1653,8 @@ class ServicesAndSignExecutorTest {
                     ).success,
                 )
                 val codeReq = recorded.last { it.path == "/pptSign/stuSignajax" }
-                assertEquals("12369", codeReq.queryValue("signCode"))
-                assertNotNull(codeReq.queryValue("locationResult"))
+                assertEquals("12369", codeReq.formValue("signCode"))
+                assertNotNull(codeReq.formValue("locationResult"))
             } finally {
                 client.invalidate()
             }

@@ -20,6 +20,8 @@ import com.caochaoxing.core.service.numberIntOrNull
 import com.caochaoxing.core.service.parseJsonObjectOrNull
 import com.caochaoxing.core.service.strictBooleanOrNull
 import com.caochaoxing.core.service.stringOnlyOrNull
+import com.caochaoxing.core.util.ChaoxingDiagnostics
+import com.caochaoxing.core.util.DiagnosticLevel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -47,6 +49,9 @@ object ChaoxingSignExecutor {
     )
     private val PRIMARY_ATTEND_STATUS_REGEX = Regex(""""primaryAttend"\s*:\s*\{[^{}]*?"status"\s*:\s*(\d+)""")
     private val SIGN_STATUS_REGEX = Regex("""signstatus\s*=\s*(\d+)""")
+    private val PRE_SIGN_ACTIVITY_MARKER_REGEX = Regex(
+        """(?:id|name)\s*=\s*["'](?:activePrimaryId|activeId|signId)["']|stuSignajax|扫一扫|绘制手势|签到|已完成签|"(?:activePrimaryId|activeId|signId)"\s*:\s*\d+""",
+    )
     private val ANALYSIS_CODE_REGEX = Regex("""code='\+'([a-f0-9]+)'""")
 
     fun preSignUrl(client: ChaoxingHttpClient, activity: ChaoxingSignActivity): String =
@@ -82,7 +87,7 @@ object ChaoxingSignExecutor {
         endpoints: ChaoxingEndpoints,
         client: ChaoxingHttpClient,
         activity: ChaoxingSignActivity,
-    ): ChaoxingSignActivityStatus {
+    ): ChaoxingSignActivityStatus = client.withConcurrentRefreshRetry { retryCtx ->
         val url = preSignUrl(endpoints, client, activity)
         var response = client.postForm(url, listOf("ext" to activity.extContent))
         if (
@@ -91,7 +96,8 @@ object ChaoxingSignExecutor {
             response.statusCode == 302 ||
             isLoginPage(response)
         ) {
-            ChaoxingAuthService.reLogin(endpoints, client)
+            retryCtx.didReLogin = true
+            ChaoxingAuthService.reLoginIfStale(endpoints, client, retryCtx.observedGeneration)
             response = client.postForm(url, listOf("ext" to activity.extContent))
             if (
                 response.statusCode == 403 ||
@@ -113,17 +119,17 @@ object ChaoxingSignExecutor {
 
         currentCoroutineContext().ensureActive()
         if (body.contains("下次早点哦")) {
-            return ChaoxingSignActivityStatus.EXPIRED
+            return@withConcurrentRefreshRetry ChaoxingSignActivityStatus.EXPIRED
         }
 
         val status = attendanceStatus(body)
         if (status != null) {
             if (status in SIGNED_STATUSES) {
-                return ChaoxingSignActivityStatus.ALREADY_SIGNED
+                return@withConcurrentRefreshRetry ChaoxingSignActivityStatus.ALREADY_SIGNED
             }
-            if (status != 0) {
-                throw ChaoxingError.ParseFailed("无法确认预签到状态")
-            }
+        } else if (!PRE_SIGN_ACTIVITY_MARKER_REGEX.containsMatchIn(body)) {
+            // Accept an actual Chaoxing sign page (including QR "扫一扫"), never an arbitrary/maintenance document.
+            throw ChaoxingError.ParseFailed("预签到响应不是可识别的活动页面")
         }
         // 已签到只认结构化状态 primaryAttend.status / signstatus（与上游 checkAlreadySign 一致）。
         // 不能用页面文案（如“已完成签到”“您已签到”“恭喜你已完成签”）做 substring 判断：
@@ -134,7 +140,7 @@ object ChaoxingSignExecutor {
         // 这是提交签到前的准备步骤，失败后不能继续当作已就绪。
         postAnalysis(endpoints, client, activeId = activity.id)
         currentCoroutineContext().ensureActive()
-        return ChaoxingSignActivityStatus.READY_TO_SIGN
+        ChaoxingSignActivityStatus.READY_TO_SIGN
     }
 
     private fun isLoginPage(response: HttpResult): Boolean {
@@ -196,7 +202,7 @@ object ChaoxingSignExecutor {
         client: ChaoxingHttpClient,
         activeId: Long,
         signCode: String,
-    ): Boolean {
+    ): Boolean = client.withConcurrentRefreshRetry { retryCtx ->
         val url = ChaoxingHttpClient.encodeChaoxingUrl(
             endpoints.checkSignCodeBase,
             listOf(
@@ -204,12 +210,27 @@ object ChaoxingSignExecutor {
                 "signCode" to signCode,
             ),
         )
-        val response = client.get(url)
-        val json = if (response.isSuccessful) parseJsonObjectOrNull(response.body) else null
+        var response = client.get(url)
+        var json = if (response.isSuccessful) parseJsonObjectOrNull(response.body) else null
+        if (response.statusCode in setOf(401, 403, 302) || (response.isSuccessful && json == null) || isLoginPage(response)) {
+            retryCtx.didReLogin = true
+            val refreshed = try {
+                ChaoxingAuthService.reLoginIfStale(endpoints, client, retryCtx.observedGeneration)
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            if (refreshed) {
+                response = client.get(url)
+                json = if (response.isSuccessful) parseJsonObjectOrNull(response.body) else null
+            }
+        }
         if (json == null) {
             throw ChaoxingError.ParseFailed("校验签到码响应失败")
         }
-        return json.numberIntOrNull("result") == 1
+        json.numberIntOrNull("result") == 1
     }
 
     suspend fun isQrCodeExpired(
@@ -274,7 +295,7 @@ object ChaoxingSignExecutor {
         objectId: String? = null,
         captchaValidate: String? = null,
         enc2: String? = null,
-    ): ChaoxingSignOutcome {
+    ): ChaoxingSignOutcome = withEnvironmentRecovery(endpoints, client, activity, captchaValidate, enc2) {
         val items = mutableListOf(
             "activeId" to activity.id.toString(),
             "courseId" to activity.courseId.toString(),
@@ -297,20 +318,7 @@ object ChaoxingSignExecutor {
         if (enc2 != null) {
             items.add("enc2" to enc2)
         }
-        val photoReferer = if (!objectId.isNullOrBlank()) preSignUrl(endpoints, client, activity) else null
-        return try {
-            submitSign(endpoints, client, items, formReferer = photoReferer)
-        } catch (e: ChaoxingError.ServerMessage) {
-            if (objectId.isNullOrBlank() || captchaValidate != null || enc2 != null ||
-                e.message.trimEnd('。') != "签到环境异常，请重新进入签到页"
-            ) throw e
-            // 只恢复服务端明确要求重新进入的照片签到，复用已上传的图片，最多补交一次。
-            when (preSign(endpoints, client, activity)) {
-                ChaoxingSignActivityStatus.ALREADY_SIGNED -> throw ChaoxingError.AlreadySigned()
-                ChaoxingSignActivityStatus.EXPIRED -> throw ChaoxingError.SignExpired()
-                ChaoxingSignActivityStatus.READY_TO_SIGN -> submitSign(endpoints, client, items, formReferer = photoReferer)
-            }
-        }
+        submitSign(endpoints, client, activity, items)
     }
 
     suspend fun signLocation(
@@ -339,7 +347,7 @@ object ChaoxingSignExecutor {
         faceImageObjectId: String? = null,
         captchaValidate: String? = null,
         enc2: String? = null,
-    ): ChaoxingSignOutcome {
+    ): ChaoxingSignOutcome = withEnvironmentRecovery(endpoints, client, activity, captchaValidate, enc2) {
         val items = mutableListOf(
             "name" to client.session.name,
             "address" to location.address,
@@ -347,8 +355,8 @@ object ChaoxingSignExecutor {
             "courseId" to activity.courseId.toString(),
             "uid" to client.session.puid.toString(),
             "clientip" to "",
-            "latitude" to location.randomizedLatitude.toString(),
-            "longitude" to location.randomizedLongitude.toString(),
+            "latitude" to String.format(Locale.US, "%.6f", location.randomizedLatitude),
+            "longitude" to String.format(Locale.US, "%.6f", location.randomizedLongitude),
             "fid" to client.session.configuredFid.toString(),
             "appType" to "15",
             "ifTiJiao" to "1",
@@ -363,8 +371,8 @@ object ChaoxingSignExecutor {
             items.add("enc2" to enc2)
         }
         items.add("locationResult" to buildLocationJson(location, includeMockData = true))
-        appendFaceParameters(endpoints, items, client, activeId = activity.id, faceImageObjectId = faceImageObjectId)
-        return submitSign(endpoints, client, items)
+        appendFaceParameters(endpoints, items, client, activity = activity, faceImageObjectId = faceImageObjectId)
+        submitSign(endpoints, client, activity, items)
     }
 
     suspend fun signQrCode(
@@ -396,7 +404,7 @@ object ChaoxingSignExecutor {
         faceImageObjectId: String? = null,
         captchaValidate: String? = null,
         enc2: String? = null,
-    ): ChaoxingSignOutcome {
+    ): ChaoxingSignOutcome = withEnvironmentRecovery(endpoints, client, activity, captchaValidate, enc2) {
         if (activity.id <= 0L || (qrResult.aid != null && qrResult.aid != activity.id)) {
             throw ChaoxingError.InvalidInput("二维码不属于当前活动，请重新选择活动或扫描对应二维码")
         }
@@ -429,8 +437,8 @@ object ChaoxingSignExecutor {
         if (captchaValidate != null) {
             items.add("validate" to captchaValidate)
         }
-        appendFaceParameters(endpoints, items, client, activeId = targetActiveId, faceImageObjectId = faceImageObjectId)
-        return submitSign(endpoints, client, items)
+        appendFaceParameters(endpoints, items, client, activity = activity, faceImageObjectId = faceImageObjectId)
+        submitSign(endpoints, client, activity, items)
     }
 
     suspend fun signCodeOrGesture(
@@ -459,7 +467,7 @@ object ChaoxingSignExecutor {
         location: ChaoxingLocationSignInfo? = null,
         captchaValidate: String? = null,
         enc2: String? = null,
-    ): ChaoxingSignOutcome {
+    ): ChaoxingSignOutcome = withEnvironmentRecovery(endpoints, client, activity, captchaValidate, enc2) {
         val latStr = location?.let { String.format(Locale.US, "%.6f", it.randomizedLatitude) } ?: "-1"
         val lonStr = location?.let { String.format(Locale.US, "%.6f", it.randomizedLongitude) } ?: "-1"
 
@@ -486,28 +494,55 @@ object ChaoxingSignExecutor {
         if (captchaValidate != null) {
             items.add("validate" to captchaValidate)
         }
-        return submitSign(endpoints, client, items)
+        submitSign(endpoints, client, activity, items)
+    }
+
+    private suspend fun withEnvironmentRecovery(
+        endpoints: ChaoxingEndpoints,
+        client: ChaoxingHttpClient,
+        activity: ChaoxingSignActivity,
+        captchaValidate: String?,
+        enc2: String?,
+        submit: suspend () -> ChaoxingSignOutcome,
+    ): ChaoxingSignOutcome = try {
+        submit()
+    } catch (e: ChaoxingError.ServerMessage) {
+        // Only follow the explicit instruction to re-enter the page. Used captcha
+        // credentials and other server rejections must not be replayed here.
+        if (captchaValidate != null || enc2 != null ||
+            e.message.trimEnd('。') != "签到环境异常，请重新进入签到页"
+        ) throw e
+        currentCoroutineContext().ensureActive()
+        ChaoxingDiagnostics.record("SIGN", "aid=${activity.id} 环境异常，重新准备后最多补交一次")
+        when (preSign(endpoints, client, activity)) {
+            ChaoxingSignActivityStatus.ALREADY_SIGNED -> throw ChaoxingError.AlreadySigned()
+            ChaoxingSignActivityStatus.EXPIRED -> throw ChaoxingError.SignExpired()
+            // Rebuild the form using the refreshed session and renew any face proof.
+            // This second attempt is outside the catch, so another rejection stops.
+            ChaoxingSignActivityStatus.READY_TO_SIGN -> submit()
+        }
     }
 
     private suspend fun appendFaceParameters(
         endpoints: ChaoxingEndpoints,
         items: MutableList<Pair<String, String>>,
         client: ChaoxingHttpClient,
-        activeId: Long,
+        activity: ChaoxingSignActivity,
         faceImageObjectId: String?,
     ) {
         if (faceImageObjectId.isNullOrEmpty()) return
-        val faceEnc = ChaoxingFaceService.checkFaceResultAndGetEnc(
+        val faceResult = ChaoxingFaceService.checkFaceResult(
             endpoints = endpoints,
             client = client,
             objectId = faceImageObjectId,
-            activeId = activeId,
+            activeId = activity.id,
+            refererUrl = preSignUrl(endpoints, client, activity),
         )
         items.add("currentFaceId" to faceImageObjectId)
         items.add("ifCFP" to "0")
-        items.add("faceEnc" to faceEnc)
-        items.add("faceCode" to "")
-        items.add("faceEncAid" to "")
+        items.add("faceEnc" to faceResult.enc)
+        items.add("faceCode" to faceResult.code.orEmpty())
+        items.add("faceFailConfirmed" to "0")
     }
 
     private fun buildLocationJson(
@@ -530,23 +565,32 @@ object ChaoxingSignExecutor {
     internal suspend fun submitSign(
         endpoints: ChaoxingEndpoints,
         client: ChaoxingHttpClient,
+        activity: ChaoxingSignActivity,
         queryItems: List<Pair<String, String>>,
-        formReferer: String? = null,
     ): ChaoxingSignOutcome {
-        // 照片签到使用页面的 AJAX 表单协议；重新准备后的补交也必须保留相同格式。
-        val response = if (formReferer != null) {
-            client.postForm(endpoints.stuSignBase, queryItems, headers = mapOf(
-                "Referer" to formReferer,
-                "X-Requested-With" to "XMLHttpRequest",
-                "Content-Type" to "application/x-www-form-urlencoded; charset=UTF-8",
-            ))
-        } else {
-            client.get(ChaoxingHttpClient.encodeChaoxingUrl(endpoints.stuSignBase, queryItems))
+        val referer = preSignUrl(endpoints, client, activity)
+        val response = client.withConcurrentRefreshRetry {
+            client.postForm(
+                url = endpoints.stuSignBase,
+                items = queryItems,
+                headers = mapOf(
+                    "Content-Type" to "application/x-www-form-urlencoded; charset=UTF-8",
+                    "Referer" to referer,
+                    "X-Requested-With" to "XMLHttpRequest",
+                ),
+            )
         }
         if (!response.isSuccessful) {
             throw ChaoxingError.NetworkError(statusCode = response.statusCode, message = "签到请求失败")
         }
         val result = response.bodyAsString().trim { it.isWhitespace() }
+        // Captcha challenges may embed enc2 directly after validate_, without a parameter name.
+        val diagnosticResult = if (result.startsWith("validate")) "captcha_required" else result.take(80)
+        ChaoxingDiagnostics.record(
+            category = "SIGN",
+            message = "aid=${activity.id} type=${activity.signType.rawValue} resp=$diagnosticResult",
+            level = if (result == "success" || result == "您已签到过了") DiagnosticLevel.INFO else DiagnosticLevel.WARN,
+        )
 
         if (result == "success") {
             return ChaoxingSignOutcome(success = true, message = "签到成功")
@@ -557,7 +601,7 @@ object ChaoxingSignExecutor {
         if (result == "您已签到过了") {
             throw ChaoxingError.AlreadySigned()
         }
-        if (result == "签到失败，请重新扫描。") {
+        if (result == "签到失败，请重新扫描。" || result == "fail-need-qrcode") {
             throw ChaoxingError.QrCodeExpired()
         }
         if (result.startsWith("[face]")) {
@@ -581,6 +625,19 @@ object ChaoxingSignExecutor {
         }
         if (result.startsWith("checkFace_")) {
             throw ChaoxingError.FaceError("需要人脸识别校验: $result")
+        }
+        if (result.startsWith("faceFail_")) {
+            val failCode = result.removePrefix("faceFail_").toIntOrNull()
+                ?: throw ChaoxingError.FaceError("未通过人脸校验")
+            val alreadyRetried = queryItems.any { it.first == "faceFailCode" }
+            if (alreadyRetried) {
+                val reason = if (failCode == 2) "活体检测失败" else "未通过人脸校验"
+                throw ChaoxingError.FaceError(reason)
+            }
+            val retriedItems = queryItems
+                .filterNot { it.first == "faceFailCode" || it.first == "faceFailConfirmed" } +
+                listOf("faceFailCode" to failCode.toString(), "faceFailConfirmed" to "1")
+            return submitSign(endpoints, client, activity, retriedItems)
         }
         throw ChaoxingError.ServerMessage(result.ifEmpty { "签到失败（空响应）" })
     }

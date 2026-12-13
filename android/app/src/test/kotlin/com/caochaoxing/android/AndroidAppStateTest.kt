@@ -52,6 +52,92 @@ import java.io.IOException
 @OptIn(ExperimentalCoroutinesApi::class)
 class AndroidAppStateTest {
     @Test
+    fun dynamicQrBatchSkipsDelayWithoutChangingSavedPreference() = runTest {
+        val first = sampleAccount("qr-first", isPrimary = true)
+        val second = sampleAccount("qr-second")
+        var sleeps = 0
+        val deps = FakeAppStateDependencies(onSleep = { sleeps++ })
+        val state = AndroidAppState(
+            InMemoryPersistenceStore(ChaoxingAppStateSnapshot(
+                accounts = listOf(first, second), batchSignDelayMs = 2000,
+            )), deps, backgroundScope,
+        )
+        state.loadFromDisk()
+        val phones = setOf(first.phoneNumber, second.phoneNumber)
+        val dynamic = state.executeSignBatch(resultTestActivity, phones, ignoreBatchDelay = true) { _, _, _, _ ->
+            ChaoxingSignOutcome(true, "success")
+        }
+        assertEquals(2, dynamic.size)
+        assertEquals(0, sleeps)
+        assertEquals(2000, state.uiState.value.batchSignDelayMs)
+        state.executeSignBatch(resultTestActivity, phones) { _, _, _, _ -> ChaoxingSignOutcome(true, "success") }
+        assertEquals(1, sleeps)
+    }
+
+    @Test
+    fun deviceRetryKeepsClientAndRotatesOnceWithoutLosingSession() = runTest {
+        val account = sampleAccount("retry-account", isPrimary = true)
+        val state = AndroidAppState(
+            InMemoryPersistenceStore(ChaoxingAppStateSnapshot(accounts = listOf(account))),
+            FakeAppStateDependencies(), backgroundScope,
+        )
+        state.loadFromDisk()
+        val client = state.activeClient!!
+        val originalCode = client.session.deviceCode
+        var calls = 0
+        val results = state.executeSignBatch(resultTestActivity, setOf(account.phoneNumber)) { current, updated, _, _ ->
+            assertSame(client, current)
+            calls++
+            if (calls == 1) throw ChaoxingError.DeviceDuplicated()
+            assertTrue(originalCode != updated.deviceCode)
+            assertEquals(updated.deviceCode, current.session.deviceCode)
+            assertEquals(account.cookies, current.session.cookies)
+            ChaoxingSignOutcome(true, "success")
+        }
+        assertEquals(2, calls)
+        assertEquals(BatchSignDisposition.ACCEPTED, results.single().disposition)
+        assertSame(client, state.activeClient)
+        assertEquals(client.session.deviceCode, state.activeAccount!!.deviceCode)
+
+        calls = 0
+        val failures = state.executeSignBatch(resultTestActivity, setOf(account.phoneNumber)) { _, _, _, _ ->
+            calls++
+            throw ChaoxingError.DeviceDuplicated()
+        }
+        assertEquals(2, calls)
+        assertEquals(BatchSignDisposition.FAILED_OR_UNCONFIRMED, failures.single().disposition)
+    }
+
+    @Test
+    fun radarScansCoursesBeyondTwelveAndCachesCourseIds() = runTest {
+        val account = sampleAccount("radar-account", isPrimary = true)
+        val courses = (1..20).map { ChaoxingCourse("Course $it", "Teacher", it.toLong(), it, "") }
+        val visited = mutableSetOf<Long>()
+        var activeRequests = 0
+        var maxActiveRequests = 0
+        val deps = FakeAppStateDependencies(
+            onFetchCourses = { courses },
+            onFetchCourseActivities = { _, course ->
+                activeRequests++
+                maxActiveRequests = maxOf(maxActiveRequests, activeRequests)
+                kotlinx.coroutines.delay(1)
+                visited += course.courseId
+                activeRequests--
+                listOf(resultTestActivity.copy(id = course.courseId, courseId = course.courseId, classId = course.classId))
+            },
+        )
+        val state = AndroidAppState(
+            InMemoryPersistenceStore(ChaoxingAppStateSnapshot(accounts = listOf(account))), deps, backgroundScope,
+        )
+        state.loadFromDisk()
+        state.scanPendingActivitiesRadar()
+        assertEquals(courses.map { it.courseId }.toSet(), visited)
+        assertEquals(20, state.uiState.value.pendingRadarItems.size)
+        assertEquals(6, maxActiveRequests)
+        assertEquals(courses.associate { it.classId to it.courseId }, state.courseIdByClassIdMap())
+    }
+
+    @Test
     fun failedPreparationDoesNotUploadOrSubmitPhotoOrMarkSigned() = runTest {
         val account = sampleAccount("photo-preparation", isPrimary = true)
         val state = AndroidAppState(
@@ -636,6 +722,23 @@ class AndroidAppStateTest {
         assertEquals(100, state.uiState.value.signHistory.size)
         assertEquals(105L, state.uiState.value.signHistory.first().activeId)
         assertEquals(6L, state.uiState.value.signHistory.last().activeId)
+
+        // Multi-account sign history must preserve concrete failure reasons without leaking raw phone numbers.
+        state.recordSignHistory(
+            activity = pendingAct.copy(id = 777L, nameOne = "123签到"),
+            token = state.sessionToken,
+            results = listOf(
+                BatchSignResult.from(account1, Result.failure(ChaoxingError.AlreadySigned())),
+                BatchSignResult.from(account2, Result.failure(ChaoxingError.QrCodeExpired())),
+            ),
+        )
+        val multiHistory = state.uiState.value.signHistory.first()
+        assertEquals(0, multiHistory.successCount)
+        assertEquals(1, multiHistory.alreadySignedCount)
+        assertEquals(2, multiHistory.totalCount)
+        assertTrue(multiHistory.summary.contains("乙"))
+        assertTrue(multiHistory.summary.contains("过期"))
+        assertFalse(multiHistory.summary.contains(account2.phoneNumber))
 
         // Batch sign with CaptchaRequired -> suspends on requestCaptchaValidation until completeCaptcha is called.
         val batchDeferred = async {

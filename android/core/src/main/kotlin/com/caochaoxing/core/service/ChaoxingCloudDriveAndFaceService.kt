@@ -8,6 +8,7 @@ package com.caochaoxing.core.service
 
 import com.caochaoxing.core.model.ChaoxingError
 import com.caochaoxing.core.network.ChaoxingHttpClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.buildJsonObject
@@ -27,12 +28,30 @@ object ChaoxingCloudDriveService {
         client: ChaoxingHttpClient,
     ): String {
         client.storageCloudToken?.let { return it }
-        val response = client.get(endpoints.cloudTokenUrl)
-        val json = if (response.isSuccessful) parseJsonObjectOrNull(response.body) else null
-        val token = json?.stringOnlyOrNull("_token")?.takeIf { it.isNotEmpty() }
-            ?: throw ChaoxingError.ParseFailed("获取超星云盘 Token 失败")
-        client.storageCloudToken = token
-        return token
+        return client.withConcurrentRefreshRetry { retryCtx ->
+            var response = client.get(endpoints.cloudTokenUrl)
+            var json = if (response.isSuccessful) parseJsonObjectOrNull(response.body) else null
+            var token = json?.stringOnlyOrNull("_token")?.takeIf { it.isNotEmpty() }
+            if (token == null && (response.statusCode in setOf(401, 403, 302) || json == null)) {
+                retryCtx.didReLogin = true
+                val refreshed = try {
+                    ChaoxingAuthService.reLoginIfStale(endpoints, client, retryCtx.observedGeneration)
+                    true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    false
+                }
+                if (refreshed) {
+                    response = client.get(endpoints.cloudTokenUrl)
+                    json = if (response.isSuccessful) parseJsonObjectOrNull(response.body) else null
+                    token = json?.stringOnlyOrNull("_token")?.takeIf { it.isNotEmpty() }
+                }
+            }
+            val resolved = token ?: throw ChaoxingError.ParseFailed("获取超星云盘 Token 失败")
+            client.storageCloudToken = resolved
+            resolved
+        }
     }
 
     suspend fun uploadImage(
@@ -89,6 +108,14 @@ object ChaoxingCloudDriveService {
 }
 
 /**
+ * Result returned by `/pptSign/check-face-result`.
+ */
+data class ChaoxingFaceCheckResult(
+    val enc: String,
+    val code: String? = null,
+)
+
+/**
  * Fetches stored user face profile object IDs and submits face check-in verifications for `faceEnc`.
  */
 object ChaoxingFaceService {
@@ -100,13 +127,30 @@ object ChaoxingFaceService {
     internal suspend fun fetchUserProfileFaceObjectId(
         endpoints: ChaoxingEndpoints,
         client: ChaoxingHttpClient,
-    ): String {
-        val response = client.get(endpoints.profileFaceUrl)
-        val json = if (response.isSuccessful) parseJsonObjectOrNull(response.body) else null
+    ): String = client.withConcurrentRefreshRetry { retryCtx ->
+        var response = client.get(endpoints.profileFaceUrl)
+        var json = if (response.isSuccessful) parseJsonObjectOrNull(response.body) else null
+        val needsAuth = response.statusCode in setOf(401, 403, 302) ||
+            (response.isSuccessful && json == null)
+        if (needsAuth) {
+            retryCtx.didReLogin = true
+            val refreshed = try {
+                ChaoxingAuthService.reLoginIfStale(endpoints, client, retryCtx.observedGeneration)
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            if (refreshed) {
+                response = client.get(endpoints.profileFaceUrl)
+                json = if (response.isSuccessful) parseJsonObjectOrNull(response.body) else null
+            }
+        }
         val oldObjectId = json?.objectOrNull("data")
             ?.stringOnlyOrNull("oldObjectId")
             ?.takeIf { it.isNotEmpty() }
-        return oldObjectId
+        oldObjectId
             ?: throw ChaoxingError.FaceError("获取人脸底库照片失败，可能当前账号未设置过人脸识别照片")
     }
 
@@ -125,19 +169,21 @@ object ChaoxingFaceService {
         return formatted
     }
 
-    suspend fun checkFaceResultAndGetEnc(
+    suspend fun checkFaceResult(
         client: ChaoxingHttpClient,
         objectId: String,
         activeId: Long,
-    ): String =
-        checkFaceResultAndGetEnc(ChaoxingEndpoints.PRODUCTION, client, objectId, activeId)
+        refererUrl: String? = null,
+    ): ChaoxingFaceCheckResult =
+        checkFaceResult(ChaoxingEndpoints.PRODUCTION, client, objectId, activeId, refererUrl)
 
-    internal suspend fun checkFaceResultAndGetEnc(
+    internal suspend fun checkFaceResult(
         endpoints: ChaoxingEndpoints,
         client: ChaoxingHttpClient,
         objectId: String,
         activeId: Long,
-    ): String {
+        refererUrl: String? = null,
+    ): ChaoxingFaceCheckResult {
         val cxtime = System.currentTimeMillis().toString()
         val faceResultStr = buildJsonObject {
             put("currentFaceId", objectId)
@@ -153,9 +199,48 @@ object ChaoxingFaceService {
                 "faceResult" to faceResultStr,
             ),
         )
-        val response = client.get(url)
-        val json = if (response.isSuccessful) parseJsonObjectOrNull(response.body) else null
-        return json?.stringOnlyOrNull("enc")?.takeIf { it.isNotEmpty() }
-            ?: throw ChaoxingError.FaceError("获取人脸校验凭证 faceEnc 失败")
+        val headers = if (!refererUrl.isNullOrBlank()) mapOf("Referer" to refererUrl) else emptyMap()
+        return client.withConcurrentRefreshRetry { retryCtx ->
+            var response = client.get(url, headers = headers)
+            var json = if (response.isSuccessful) parseJsonObjectOrNull(response.body) else null
+            val needsAuth = response.statusCode in setOf(401, 403, 302) ||
+                (response.isSuccessful && json == null)
+            if (needsAuth) {
+                retryCtx.didReLogin = true
+                val refreshed = try {
+                    ChaoxingAuthService.reLoginIfStale(endpoints, client, retryCtx.observedGeneration)
+                    true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    false
+                }
+                if (refreshed) {
+                    response = client.get(url, headers = headers)
+                    json = if (response.isSuccessful) parseJsonObjectOrNull(response.body) else null
+                }
+            }
+            val enc = json?.stringOnlyOrNull("enc")?.takeIf { it.isNotEmpty() }
+                ?: throw ChaoxingError.FaceError("获取人脸校验凭证 faceEnc 失败")
+            val code = json.stringOrNumberString("code")?.takeIf { it.isNotEmpty() }
+            ChaoxingFaceCheckResult(enc = enc, code = code)
+        }
     }
+
+    suspend fun checkFaceResultAndGetEnc(
+        client: ChaoxingHttpClient,
+        objectId: String,
+        activeId: Long,
+        refererUrl: String? = null,
+    ): String =
+        checkFaceResult(ChaoxingEndpoints.PRODUCTION, client, objectId, activeId, refererUrl).enc
+
+    internal suspend fun checkFaceResultAndGetEnc(
+        endpoints: ChaoxingEndpoints,
+        client: ChaoxingHttpClient,
+        objectId: String,
+        activeId: Long,
+        refererUrl: String? = null,
+    ): String =
+        checkFaceResult(endpoints, client, objectId, activeId, refererUrl).enc
 }
