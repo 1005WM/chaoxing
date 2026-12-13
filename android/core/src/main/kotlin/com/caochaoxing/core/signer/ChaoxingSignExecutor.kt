@@ -295,7 +295,7 @@ object ChaoxingSignExecutor {
         objectId: String? = null,
         captchaValidate: String? = null,
         enc2: String? = null,
-    ): ChaoxingSignOutcome {
+    ): ChaoxingSignOutcome = withEnvironmentRecovery(endpoints, client, activity, captchaValidate, enc2) {
         val items = mutableListOf(
             "activeId" to activity.id.toString(),
             "courseId" to activity.courseId.toString(),
@@ -318,19 +318,7 @@ object ChaoxingSignExecutor {
         if (enc2 != null) {
             items.add("enc2" to enc2)
         }
-        return try {
-            submitSign(endpoints, client, activity, items)
-        } catch (e: ChaoxingError.ServerMessage) {
-            if (objectId.isNullOrBlank() || captchaValidate != null || enc2 != null ||
-                e.message.trimEnd('。') != "签到环境异常，请重新进入签到页"
-            ) throw e
-            // 只恢复服务端明确要求重新进入的照片签到，复用已上传的图片，最多补交一次。
-            when (preSign(endpoints, client, activity)) {
-                ChaoxingSignActivityStatus.ALREADY_SIGNED -> throw ChaoxingError.AlreadySigned()
-                ChaoxingSignActivityStatus.EXPIRED -> throw ChaoxingError.SignExpired()
-                ChaoxingSignActivityStatus.READY_TO_SIGN -> submitSign(endpoints, client, activity, items)
-            }
-        }
+        submitSign(endpoints, client, activity, items)
     }
 
     suspend fun signLocation(
@@ -359,7 +347,7 @@ object ChaoxingSignExecutor {
         faceImageObjectId: String? = null,
         captchaValidate: String? = null,
         enc2: String? = null,
-    ): ChaoxingSignOutcome {
+    ): ChaoxingSignOutcome = withEnvironmentRecovery(endpoints, client, activity, captchaValidate, enc2) {
         val items = mutableListOf(
             "name" to client.session.name,
             "address" to location.address,
@@ -384,7 +372,7 @@ object ChaoxingSignExecutor {
         }
         items.add("locationResult" to buildLocationJson(location, includeMockData = true))
         appendFaceParameters(endpoints, items, client, activity = activity, faceImageObjectId = faceImageObjectId)
-        return submitSign(endpoints, client, activity, items)
+        submitSign(endpoints, client, activity, items)
     }
 
     suspend fun signQrCode(
@@ -416,7 +404,7 @@ object ChaoxingSignExecutor {
         faceImageObjectId: String? = null,
         captchaValidate: String? = null,
         enc2: String? = null,
-    ): ChaoxingSignOutcome {
+    ): ChaoxingSignOutcome = withEnvironmentRecovery(endpoints, client, activity, captchaValidate, enc2) {
         if (activity.id <= 0L || (qrResult.aid != null && qrResult.aid != activity.id)) {
             throw ChaoxingError.InvalidInput("二维码不属于当前活动，请重新选择活动或扫描对应二维码")
         }
@@ -450,7 +438,7 @@ object ChaoxingSignExecutor {
             items.add("validate" to captchaValidate)
         }
         appendFaceParameters(endpoints, items, client, activity = activity, faceImageObjectId = faceImageObjectId)
-        return submitSign(endpoints, client, activity, items)
+        submitSign(endpoints, client, activity, items)
     }
 
     suspend fun signCodeOrGesture(
@@ -479,7 +467,7 @@ object ChaoxingSignExecutor {
         location: ChaoxingLocationSignInfo? = null,
         captchaValidate: String? = null,
         enc2: String? = null,
-    ): ChaoxingSignOutcome {
+    ): ChaoxingSignOutcome = withEnvironmentRecovery(endpoints, client, activity, captchaValidate, enc2) {
         val latStr = location?.let { String.format(Locale.US, "%.6f", it.randomizedLatitude) } ?: "-1"
         val lonStr = location?.let { String.format(Locale.US, "%.6f", it.randomizedLongitude) } ?: "-1"
 
@@ -506,7 +494,33 @@ object ChaoxingSignExecutor {
         if (captchaValidate != null) {
             items.add("validate" to captchaValidate)
         }
-        return submitSign(endpoints, client, activity, items)
+        submitSign(endpoints, client, activity, items)
+    }
+
+    private suspend fun withEnvironmentRecovery(
+        endpoints: ChaoxingEndpoints,
+        client: ChaoxingHttpClient,
+        activity: ChaoxingSignActivity,
+        captchaValidate: String?,
+        enc2: String?,
+        submit: suspend () -> ChaoxingSignOutcome,
+    ): ChaoxingSignOutcome = try {
+        submit()
+    } catch (e: ChaoxingError.ServerMessage) {
+        // Only follow the explicit instruction to re-enter the page. Used captcha
+        // credentials and other server rejections must not be replayed here.
+        if (captchaValidate != null || enc2 != null ||
+            e.message.trimEnd('。') != "签到环境异常，请重新进入签到页"
+        ) throw e
+        currentCoroutineContext().ensureActive()
+        ChaoxingDiagnostics.record("SIGN", "aid=${activity.id} 环境异常，重新准备后最多补交一次")
+        when (preSign(endpoints, client, activity)) {
+            ChaoxingSignActivityStatus.ALREADY_SIGNED -> throw ChaoxingError.AlreadySigned()
+            ChaoxingSignActivityStatus.EXPIRED -> throw ChaoxingError.SignExpired()
+            // Rebuild the form using the refreshed session and renew any face proof.
+            // This second attempt is outside the catch, so another rejection stops.
+            ChaoxingSignActivityStatus.READY_TO_SIGN -> submit()
+        }
     }
 
     private suspend fun appendFaceParameters(
