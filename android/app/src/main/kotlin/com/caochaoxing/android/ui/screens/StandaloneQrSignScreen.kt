@@ -48,6 +48,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -133,6 +135,7 @@ data class StandaloneQrUiState(
     val selectionInitialized: Boolean = false,
     val includeLocation: Boolean = false,
     val selectedPresetId: String? = null,
+    val autoSubmitOnScan: Boolean = false,
     val isWorking: Boolean = false,
     val results: List<BatchSignResult> = emptyList(),
 )
@@ -197,6 +200,10 @@ class StandaloneQrViewModel(
         _state.update { it.copy(selectedPresetId = presetId) }
     }
 
+    fun onAutoSubmitOnScanChange(enabled: Boolean) {
+        _state.update { it.copy(autoSubmitOnScan = enabled) }
+    }
+
     fun onSessionChanged(token: SessionToken) {
         if (lastSessionToken == token) return
         val isInitial = lastSessionToken == null
@@ -204,6 +211,8 @@ class StandaloneQrViewModel(
         if (isInitial) return
         resolveJob?.cancel()
         resolveJob = null
+        // Switching accounts must not submit the previously scanned code automatically.
+        _state.update { it.copy(autoSubmitOnScan = false) }
         val currentRaw = _state.value.rawQrText
         invalidateResolution()
         if (currentRaw.isNotBlank() && appState.isCurrent(token)) {
@@ -211,7 +220,7 @@ class StandaloneQrViewModel(
         }
     }
 
-    fun onRawQrTextChanged(raw: String) {
+    fun onRawQrTextChanged(raw: String, fromScan: Boolean = false) {
         resolveJob?.cancel()
         resolveJob = null
         val requestId = ++resolveRequestId
@@ -237,14 +246,12 @@ class StandaloneQrViewModel(
         _state.update { it.copy(isResolving = true) }
         resolveJob = viewModelScope.launch {
             try {
-                val activity = ChaoxingActivityService.buildActivityFromQrCode(client, payload)
-                ensureActive()
-                val detail = ChaoxingActivityService.fetchSignDetail(
+                val (activity, detail) = ChaoxingActivityService.buildActivityAndDetailFromQrCode(
                     client = client,
-                    activeId = activity.id,
-                    fallbackClassId = activity.classId,
-                    fallbackCourseId = activity.courseId,
+                    qrResult = payload,
+                    cachedCourseIdByClassId = appState.courseIdByClassIdMap(),
                 )
+                ensureActive()
                 appState.checkSession(token)
                 if (resolveRequestId != requestId || _state.value.rawQrText != raw) {
                     return@launch
@@ -265,6 +272,20 @@ class StandaloneQrViewModel(
                         retainedPositionRequired = detail.isPositionRequired,
                         includeLocation = if (detail.isPositionRequired) true else current.includeLocation,
                     )
+                }
+                val latest = _state.value
+                if (fromScan && latest.autoSubmitOnScan && !latest.isWorking && latest.selectedPhones.isNotEmpty()) {
+                    val appUi = appState.uiState.value
+                    val needsPreset = latest.includeLocation || detail.isPositionRequired
+                    val presetReady = !needsPreset || resolveLocationPreset(
+                        appUi = appUi,
+                        courseId = activity.courseId,
+                        includeLocation = true,
+                        selectedPresetId = latest.selectedPresetId,
+                    ) != null
+                    if (presetReady) {
+                        submitBatch()
+                    }
                 }
                 if (!payload.code.isNullOrEmpty()) {
                     val expired = try {
@@ -348,6 +369,7 @@ class StandaloneQrViewModel(
                 val collected = appState.executeSignBatch(
                     activity = activity,
                     selectedPhones = phones,
+                    ignoreBatchDelay = detail.isRefreshQRCode,
                     onProgress = { progress ->
                         _state.update { it.copy(results = progress) }
                     },
@@ -499,7 +521,7 @@ fun StandaloneQrSignScreen(
             }
             val first = decodedStrings.firstOrNull()
             if (first != null) {
-                viewModel.onRawQrTextChanged(first)
+                viewModel.onRawQrTextChanged(first, fromScan = true)
             } else {
                 appState.setErrorMessage("未在图片中识别到二维码")
             }
@@ -629,7 +651,7 @@ fun StandaloneQrSignScreen(
                         ) {
                             OutlinedTextField(
                                 value = qrState.rawQrText,
-                                onValueChange = viewModel::onRawQrTextChanged,
+                                onValueChange = { viewModel.onRawQrTextChanged(it) },
                                 modifier = Modifier.weight(1f),
                                 placeholder = { Text("粘贴二维码 URL 或 SIGNIN 载荷") },
                                 singleLine = true,
@@ -704,6 +726,13 @@ fun StandaloneQrSignScreen(
                                                 text = "需定位",
                                                 tone = CxTone.SAGE,
                                                 icon = Icons.Rounded.LocationOn,
+                                            )
+                                        }
+                                        if (resolvedDetail?.isRefreshQRCode == true) {
+                                            CxBadge(
+                                                text = "动态码 · 自动免错峰",
+                                                tone = CxTone.AMBER,
+                                                showDot = true,
                                             )
                                         }
                                         qrState.expiredHint?.let { expired ->
@@ -812,6 +841,39 @@ fun StandaloneQrSignScreen(
                             }
                         }
 
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = "扫到即签（动态码推荐）",
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = FontWeight.Medium,
+                                    ),
+                                    color = CxPalette.ink,
+                                )
+                                Text(
+                                    text = "相机或相册识别后立即提交，减少动态码过期概率",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = CxPalette.inkSecondary,
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Switch(
+                                checked = qrState.autoSubmitOnScan,
+                                onCheckedChange = viewModel::onAutoSubmitOnScanChange,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = CxPalette.onAccent,
+                                    checkedTrackColor = CxPalette.accent,
+                                ),
+                            )
+                        }
+
                         val canSubmit = !qrState.isWorking &&
                             !qrState.isResolving &&
                             qrState.parsedResult != null &&
@@ -902,7 +964,7 @@ fun StandaloneQrSignScreen(
             onQrDetected = { scanned ->
                 showCameraScanner = false
                 torchEnabled = false
-                viewModel.onRawQrTextChanged(scanned)
+                viewModel.onRawQrTextChanged(scanned, fromScan = true)
             },
             onCameraError = { message ->
                 showCameraScanner = false
@@ -1008,7 +1070,7 @@ private fun QrScannerFullScreenDialog(
                     color = Color.Black.copy(alpha = 0.6f),
                 ) {
                     Text(
-                        text = "将签到二维码放入框内自动识别",
+                        text = "双指捏合或拖动滑块缩放 · 轻点对焦",
                         style = MaterialTheme.typography.bodySmall,
                         color = Color.White,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),

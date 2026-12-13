@@ -40,14 +40,16 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.SerializationException
 import java.io.ByteArrayOutputStream
-import java.net.URI
-import java.net.URISyntaxException
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
+import java.net.URI
+import java.net.URISyntaxException
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.random.Random
@@ -117,6 +119,11 @@ class AndroidAppState(
 
     fun boundLocation(courseId: Long): ChaoxingLocationPreset? =
         _uiState.value.boundLocation(courseId)
+
+    fun courseIdByClassIdMap(): Map<Int, Long> =
+        _uiState.value.courses
+            .filter { it.classId != 0 && it.courseId != 0L }
+            .associate { it.classId to it.courseId }
 
     fun selectedAccounts(phones: Set<String>): List<ChaoxingAccountSession> =
         _uiState.value.accounts.filter { it.phoneNumber in phones }
@@ -645,7 +652,7 @@ class AndroidAppState(
         val (client, token, targets) = acquireSessionRequestLocked { current, _ ->
             radarRequestId = requestId
             val selected = if (current.starredCourseIds.isEmpty()) {
-                current.courses.take(MAX_UNSTARRED_RADAR_COURSES)
+                current.courses
             } else {
                 current.courses.filter { it.courseId in current.starredCourseIds }
             }
@@ -663,16 +670,19 @@ class AndroidAppState(
         } ?: return
 
         try {
+            val radarSemaphore = Semaphore(RADAR_SCAN_CONCURRENCY)
             val results = runCancellableSessionWork(WORK_KEY_RADAR) {
                 targets.map { course ->
                     async {
-                        try {
-                            ensureActive()
-                            Result.success(course to dependencies.fetchCourseActivities(client, course))
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            Result.failure(e)
+                        radarSemaphore.withPermit {
+                            try {
+                                ensureActive()
+                                Result.success(course to dependencies.fetchCourseActivities(client, course))
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Result.failure(e)
+                            }
                         }
                     }
                 }.awaitAll()
@@ -1179,6 +1189,17 @@ class AndroidAppState(
         val counts = results.signCounts()
         val stopNotice = "已停止，仅统计已返回的结果"
         val status = if (stopped) "$stopNotice。${counts.description}" else counts.description
+        val failedResults = results.filter { it.disposition == BatchSignDisposition.FAILED_OR_UNCONFIRMED }
+        val failureSummary = when {
+            stopped -> stopNotice
+            failedResults.isEmpty() -> ""
+            results.size == 1 -> failedResults.single().message
+            else -> failedResults.joinToString("；") { item ->
+                val label = item.accountName.trim().takeIf { it.isNotEmpty() && it != item.phoneNumber }
+                    ?: if (item.phoneNumber.length >= 4) "尾号${item.phoneNumber.takeLast(4)}" else "账号"
+                "$label: ${item.message}"
+            }.take(240)
+        }
         val entry = if (results.isEmpty()) null else ChaoxingSignHistoryEntry(
             activeId = activity.id,
             activityName = activity.nameOne.ifEmpty { activity.signType.displayName },
@@ -1187,8 +1208,7 @@ class AndroidAppState(
             successCount = counts.accepted,
             alreadySignedCount = counts.alreadySigned,
             totalCount = counts.total,
-            summary = if (stopped) stopNotice else results.singleOrNull()
-                ?.takeIf { it.disposition == BatchSignDisposition.FAILED_OR_UNCONFIRMED }?.message.orEmpty(),
+            summary = failureSummary,
         )
         updatePersistableState(persist = entry != null) { current ->
             if (!isCurrentLocked(token)) return@updatePersistableState null
@@ -1424,6 +1444,7 @@ class AndroidAppState(
         activity: ChaoxingSignActivity,
         selectedPhones: Set<String>,
         onProgress: (List<BatchSignResult>) -> Unit = {},
+        ignoreBatchDelay: Boolean = false,
         operation: suspend (
             client: ChaoxingHttpClient,
             account: ChaoxingAccountSession,
@@ -1438,7 +1459,7 @@ class AndroidAppState(
             throw ChaoxingError.InvalidInput("请至少选择一个签到账号")
         }
         val pairs = targets.map { account -> account to clientFor(account) }
-        val delayMs = _uiState.value.batchSignDelayMs.coerceIn(0, MAX_BATCH_DELAY_MS)
+        val delayMs = if (ignoreBatchDelay) 0 else _uiState.value.batchSignDelayMs.coerceIn(0, MAX_BATCH_DELAY_MS)
         val collected = arrayOfNulls<BatchSignResult>(pairs.size)
         val resultMutex = Mutex()
 
@@ -1492,7 +1513,11 @@ class AndroidAppState(
                     val referer = ChaoxingSignExecutor.preSignUrl(client, activity)
                     val validate = requestCaptchaValidation(client, referer)
                     checkSession(token)
-                    Result.success(operation(client, account, validate, challenge.enc2))
+                    Result.success(
+                        executeWithDeviceRetry(account, client, token) { refreshedAccount ->
+                            operation(client, refreshedAccount, validate, challenge.enc2)
+                        },
+                    )
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -1614,7 +1639,9 @@ class AndroidAppState(
             ChaoxingSignActivityStatus.EXPIRED ->
                 throw ChaoxingError.SignExpired("签到已截止")
             ChaoxingSignActivityStatus.READY_TO_SIGN -> {
-                val outcome = operation(client, account, null, null)
+                val outcome = executeWithDeviceRetry(account, client, token) { refreshedAccount ->
+                    operation(client, refreshedAccount, null, null)
+                }
                 checkSession(token)
                 Result.success(outcome)
             }
@@ -1623,6 +1650,49 @@ class AndroidAppState(
         throw e
     } catch (e: Exception) {
         Result.failure(e)
+    }
+
+    private suspend fun executeWithDeviceRetry(
+        account: ChaoxingAccountSession,
+        client: ChaoxingHttpClient,
+        token: SessionToken,
+        submit: suspend (ChaoxingAccountSession) -> ChaoxingSignOutcome,
+    ): ChaoxingSignOutcome {
+        return try {
+            submit(account)
+        } catch (e: ChaoxingError.DeviceDuplicated) {
+            checkSession(token)
+            val rotated = rotateDeviceCodeInPlace(account.phoneNumber, client) ?: throw e
+            checkSession(token)
+            submit(rotated)
+        }
+    }
+
+    private suspend fun rotateDeviceCodeInPlace(
+        phoneNumber: String,
+        client: ChaoxingHttpClient,
+    ): ChaoxingAccountSession? {
+        val normalizedPhone = phoneNumber.trim()
+        val updated: ChaoxingAccountSession = synchronized(stateLock) {
+            val current = _uiState.value
+            val index = current.accounts.indexOfFirst { it.phoneNumber.trim() == normalizedPhone }
+            if (index < 0) return null
+            val target = current.accounts[index]
+            val base = client.session
+            val next = base.copy(
+                isPrimary = target.isPrimary,
+                tags = normalizeAccountTags(target.tags),
+                deviceCode = ChaoxingCrypto.randomizedDeviceCode(),
+            )
+            client.updateSession(next)
+            val nextAccounts = current.accounts.toMutableList()
+            nextAccounts[index] = next
+            _uiState.value = current.copy(accounts = nextAccounts)
+            next
+        }
+        // Persist asynchronously so dynamic QR retries do not stall on disk encryption.
+        appScope.launch { saveToDisk() }
+        return updated
     }
 
     private suspend fun <T> runCancellableSessionWork(
@@ -1917,7 +1987,7 @@ class AndroidAppState(
         const val TAB_SETTINGS: Int = 3
 
         private const val MAX_BACKUP_BYTES = 8 * 1024 * 1024
-        private const val MAX_UNSTARRED_RADAR_COURSES = 12
+        private const val RADAR_SCAN_CONCURRENCY = 6
         private const val BLOCKED_PERSISTENCE_MUTATION_MESSAGE = "本地状态尚未成功读取，已阻止修改并覆盖原文件"
 
         private const val WORK_KEY_COURSES = "courses"
