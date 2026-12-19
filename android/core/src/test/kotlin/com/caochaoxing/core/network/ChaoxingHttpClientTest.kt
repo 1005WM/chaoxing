@@ -21,6 +21,7 @@ import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withTimeout
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -38,6 +39,83 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 class ChaoxingHttpClientTest {
+    @Test
+    fun `sign client resolves only the original host through the alternate address`() {
+        val lookedUp = mutableListOf<String>()
+        val base = OkHttpClient.Builder().dns(object : okhttp3.Dns {
+            override fun lookup(hostname: String): List<java.net.InetAddress> {
+                lookedUp.add(hostname)
+                return listOf(java.net.InetAddress.getLoopbackAddress())
+            }
+        }).build()
+        val routed = ChaoxingSignRoute.client(base)
+        routed.dns.lookup("mobilelearn.chaoxing.com")
+        routed.dns.lookup("passport2.chaoxing.com")
+        base.dns.lookup("mobilelearn.chaoxing.com")
+        assertEquals(listOf("data-xxt.aichaoxing.com", "passport2.chaoxing.com", "mobilelearn.chaoxing.com"), lookedUp)
+        assertTrue(routed.hostnameVerifier === base.hostnameVerifier)
+    }
+
+    @Test
+    fun `sign route keeps original page cookies and ignores unrelated URLs`() = runBlocking {
+        val requests = mutableListOf<okhttp3.Request>()
+        val base = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            requests.add(request)
+            okhttp3.Response.Builder().request(request).protocol(okhttp3.Protocol.HTTP_1_1)
+                .message("OK").code(200).body("success".toResponseBody())
+                .header("Set-Cookie", "page=yes; Path=/; Secure; HttpOnly").build()
+        }.build()
+        val client = ChaoxingHttpClient(syntheticSession(), sharedBaseClient = base)
+        try {
+            val origin = "https://mobilelearn.chaoxing.com"
+            val page = "$origin/newsign/preSign?activePrimaryId=100"
+            assertEquals(page, client.postForm(page, listOf("ext" to "{}")).finalUrl)
+            client.postForm("$origin/pptSign/stuSignajax", listOf("activeId" to "100"))
+            client.get("$origin/other")
+            assertEquals("mobilelearn.chaoxing.com", requests[0].url.host)
+            assertEquals("activePrimaryId=100", requests[0].url.query)
+            assertEquals("mobilelearn.chaoxing.com", requests[1].url.host)
+            assertTrue(requests[1].header("Cookie").orEmpty().contains("page=yes"))
+            assertEquals("mobilelearn.chaoxing.com", requests[2].url.host)
+            assertFalse(ChaoxingSignRoute.matches("https://example.org/newsign/preSign".toHttpUrl()))
+            assertFalse(ChaoxingSignRoute.matches("$origin:8443/newsign/preSign".toHttpUrl()))
+        } finally { client.invalidate() }
+    }
+
+    @Test
+    fun `sign fallback never replays an ambiguous submission or a business error`() = runBlocking {
+        for (mode in listOf("dns", "404", "timeout", "403")) {
+            val requests = mutableListOf<okhttp3.Request>()
+            val base = OkHttpClient.Builder().addInterceptor { chain ->
+                val request = chain.request()
+                requests.add(request)
+                val status = if (requests.size > 1) 200 else when (mode) {
+                    "dns" -> throw java.net.UnknownHostException()
+                    "timeout" -> throw java.net.SocketTimeoutException()
+                    else -> mode.toInt()
+                }
+                okhttp3.Response.Builder().request(request).protocol(okhttp3.Protocol.HTTP_1_1)
+                    .message("mock").code(status).body("result".toResponseBody()).build()
+            }.build()
+            val client = ChaoxingHttpClient(syntheticSession(), sharedBaseClient = base)
+            try {
+                val url = "https://mobilelearn.chaoxing.com/pptSign/stuSignajax"
+                val result = runCatching { client.postForm(url, listOf("activeId" to "100")) }
+                when (mode) {
+                    "timeout" -> assertTrue(result.exceptionOrNull() is ChaoxingError.NetworkError)
+                    "403" -> assertEquals(403, result.getOrThrow().statusCode)
+                    else -> {
+                        assertEquals(200, result.getOrThrow().statusCode)
+                        assertEquals(url, requests.last().url.toString())
+                        assertTrue(requests.first().body === requests.last().body)
+                    }
+                }
+                assertEquals(if (mode in listOf("dns", "404")) 2 else 1, requests.size)
+            } finally { client.invalidate() }
+        }
+    }
+
     private fun syntheticSession(
         phoneNumber: String = "13800000001",
         cookies: List<ChaoxingStoredCookie> = emptyList(),

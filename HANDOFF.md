@@ -8,6 +8,7 @@
 - Android 下载进度条只放在更新弹窗中，位于更新说明上方。显示百分比和已下载大小；总大小未知时显示不定进度。
 - APK 下载在应用私有缓存的 `updates` 目录，FileProvider 仅暴露此目录。安装前检查包名、签名、版本号和构建号，有 SHA256 时校验摘要。
 - 发布包沿用本机 Debug 签名，应用标识带 `.debug`。后续覆盖安装须保留同一签名并递增构建号。
+- v1.6.26 构建号为 41。签到统一使用表单提交，增加备用线路。已核对与 v1.6.25 签名一致。177 项单元测试通过。真实考勤结果仍需现场核对。
 - v1.6.25 构建号为 40，包含考试手机标识与电脑端切换、在线地图 HTTPS 来源修复。与 v1.6.24 签名一致，覆盖安装通过。地图已查看真实底图，手机流量及真实学校考试仍需现场验证。
 - v1.6.24 构建号为 39，修正照片签到表单协议。已核对与 v1.6.23 签名一致，模拟器覆盖安装通过。
 - v1.6.23 构建号为 38。APK 已与 v1.6.22 核对为同一签名，模拟器覆盖安装通过。该版包含章节 AI 读题与看课任务进度、无截止时间识别和半年旧作业待办过滤。
@@ -29,10 +30,13 @@
 - 全屏地点表单和地图页使用窗口实际可见高度，避免系统手势条遮挡底部按钮。地图选点时关闭表单窗口，表单字段状态仍保存在编辑组件中。
 - `LocationMapTest` 用本地模拟瓦片覆盖 HTTPS 来源、瓦片 Referer、失败重载、切换区域、超时后晚到恢复及中心拖动。`realOnlineTilesHavePageRefererAndRender` 需传入 `liveMap=true`，通过实际 OSM 请求检查来源并保存 `map-live.png` 和来源报告，默认测试不请求外网。`LocationPresetMapTest` 走实际表单，核对拖动后的坐标变化、确认与取消、名称地址保留及 BD-09 保存值。
 
-## Android 拍照签到
+## Android 签到提交
 
-- 照片提交采用 POST 表单，带当前账号、课程和活动对应的预签到页 `Referer`、`X-Requested-With: XMLHttpRequest` 及 UTF-8 表单类型。首次提交、验证码提交与环境恢复后的补交保持相同格式。不能仅重新预签到后继续用无来源的 GET 请求提交照片。协议对照见[上游照片签到实现](https://github.com/aquamarine5/ChaoxingSignFaker/blob/main/app/src/main/java/org/aquamarine5/brainspark/chaoxingsignfaker/signer/ChaoxingPhotoSigner.kt)。
-- 预签到中的 `analysis` 和 `analysis2` 是提交前的准备步骤。两段请求都须成功，且第一段须读取到参数，才能返回可签到。失败、登录页及参数缺失不再被忽略。准备失败时不上传图片或提交签到。
+- `ChaoxingSignRoute` 只处理指定的签到和活动接口。优先解析 `data-xxt.aichaoxing.com`，请求地址、TLS 校验、Host 和 Cookie 仍用 `mobilelearn.chaoxing.com`。不要将登录 Cookie 的信任范围扩大到备用域名。
+- 备用线路返回 404、连接建立失败或 GET 请求遇到网络错误时，最多回原站一次。提交后超时、业务拒绝、账号切换和取消不补发。预签到状态 1、2、3、9 表示已签。其余状态不单独拦截，仍检查登录、权限和截止信息。
+
+- 普通、拍照、位置、二维码、手势和签到码统一用 POST 表单提交。参数放在请求体中。带预签到页的 `Referer`、同源 `Origin`、`X-Requested-With: XMLHttpRequest` 和 UTF-8 表单类型。验证码提交和照片补交沿用同一格式。参见[上游共用流程](https://github.com/aquamarine5/ChaoxingSignFaker/blob/9e46626845f36df7bae8d4efc390cc9ec7ce02bf/app/src/main/java/org/aquamarine5/brainspark/chaoxingsignfaker/signer/ChaoxingSigner.kt)。
+- 预签到只检查预签到页的登录、权限和活动状态。上游已停用 `analysis` 和 `analysis2`。继续要求它们返回参数会拦住正常签到。预签到失败时不上传图片或提交签到。
 - 带照片的提交明确返回“签到环境异常，请重新进入签到页”时，重新执行该账号的预签到，最多补交一次。复用原 `objectId`，不重新上传。已签到和已截止时停止补交。补交仍失败则保留失败结果。
 - 验证码挑战、设备限制及其他服务端错误不走这条补交路径。已携带验证码凭据的提交不自动重放。成功只认服务端成功回执，不能通过隐藏错误或改文字将失败显示为成功。
 - `ServicesAndSignExecutorTest` 覆盖从预签到、上传到照片表单提交的完整模拟链路，并核对页面 Cookie、来源、参数编码、补交格式与次数上限、截止、此前已签和验证码分流。`AndroidAppStateTest` 核对准备失败时不会调用上传或提交操作。测试使用本地模拟服务，真实活动仍需现场验证。

@@ -47,7 +47,6 @@ object ChaoxingSignExecutor {
     )
     private val PRIMARY_ATTEND_STATUS_REGEX = Regex(""""primaryAttend"\s*:\s*\{[^{}]*?"status"\s*:\s*(\d+)""")
     private val SIGN_STATUS_REGEX = Regex("""signstatus\s*=\s*(\d+)""")
-    private val ANALYSIS_CODE_REGEX = Regex("""code='\+'([a-f0-9]+)'""")
 
     fun preSignUrl(client: ChaoxingHttpClient, activity: ChaoxingSignActivity): String =
         preSignUrl(ChaoxingEndpoints.PRODUCTION, client, activity)
@@ -116,14 +115,8 @@ object ChaoxingSignExecutor {
             return ChaoxingSignActivityStatus.EXPIRED
         }
 
-        val status = attendanceStatus(body)
-        if (status != null) {
-            if (status in SIGNED_STATUSES) {
-                return ChaoxingSignActivityStatus.ALREADY_SIGNED
-            }
-            if (status != 0) {
-                throw ChaoxingError.ParseFailed("无法确认预签到状态")
-            }
+        if (attendanceStatus(body) in SIGNED_STATUSES) {
+            return ChaoxingSignActivityStatus.ALREADY_SIGNED
         }
         // 已签到只认结构化状态 primaryAttend.status / signstatus（与上游 checkAlreadySign 一致）。
         // 不能用页面文案（如“已完成签到”“您已签到”“恭喜你已完成签”）做 substring 判断：
@@ -131,9 +124,6 @@ object ChaoxingSignExecutor {
         // 用 contains 会把“尚未签到”的活动误判为“当前账号已签到”，进而禁用签到按钮。
         // 缺少上述状态时一律按“未签到”处理，最终是否已签由签到接口给出权威结果。
 
-        // 这是提交签到前的准备步骤，失败后不能继续当作已就绪。
-        postAnalysis(endpoints, client, activeId = activity.id)
-        currentCoroutineContext().ensureActive()
         return ChaoxingSignActivityStatus.READY_TO_SIGN
     }
 
@@ -152,36 +142,6 @@ object ChaoxingSignExecutor {
             if (value != null) return value
         }
         return null
-    }
-
-    private suspend fun postAnalysis(
-        endpoints: ChaoxingEndpoints,
-        client: ChaoxingHttpClient,
-        activeId: Long,
-    ) {
-        val url1 = ChaoxingHttpClient.encodeChaoxingUrl(
-            endpoints.analysisBase,
-            listOf("aid" to activeId.toString()),
-        )
-        val response1 = client.get(url1)
-        checkPreparationResponse(response1)
-        val text = response1.bodyAsString()
-        val code = ANALYSIS_CODE_REGEX.find(text)?.groupValues?.getOrNull(1)?.takeIf { it.isNotEmpty() }
-            ?: throw ChaoxingError.ParseFailed("未读取到签到准备参数，请刷新活动后重试")
-        val url2 = ChaoxingHttpClient.encodeChaoxingUrl(
-            endpoints.analysis2Base,
-            listOf("code" to code),
-        )
-        checkPreparationResponse(client.get(url2))
-    }
-
-    private fun checkPreparationResponse(response: HttpResult) {
-        if (response.statusCode in listOf(401, 403, 302) || isLoginPage(response)) {
-            throw ChaoxingError.SessionExpired()
-        }
-        if (!response.isSuccessful) {
-            throw ChaoxingError.NetworkError(response.statusCode, "签到准备请求失败，请刷新活动后重试")
-        }
     }
 
     suspend fun checkSignCode(
@@ -297,9 +257,8 @@ object ChaoxingSignExecutor {
         if (enc2 != null) {
             items.add("enc2" to enc2)
         }
-        val photoReferer = if (!objectId.isNullOrBlank()) preSignUrl(endpoints, client, activity) else null
         return try {
-            submitSign(endpoints, client, items, formReferer = photoReferer)
+            submitSign(endpoints, client, activity, items)
         } catch (e: ChaoxingError.ServerMessage) {
             if (objectId.isNullOrBlank() || captchaValidate != null || enc2 != null ||
                 e.message.trimEnd('。') != "签到环境异常，请重新进入签到页"
@@ -308,7 +267,7 @@ object ChaoxingSignExecutor {
             when (preSign(endpoints, client, activity)) {
                 ChaoxingSignActivityStatus.ALREADY_SIGNED -> throw ChaoxingError.AlreadySigned()
                 ChaoxingSignActivityStatus.EXPIRED -> throw ChaoxingError.SignExpired()
-                ChaoxingSignActivityStatus.READY_TO_SIGN -> submitSign(endpoints, client, items, formReferer = photoReferer)
+                ChaoxingSignActivityStatus.READY_TO_SIGN -> submitSign(endpoints, client, activity, items)
             }
         }
     }
@@ -364,7 +323,7 @@ object ChaoxingSignExecutor {
         }
         items.add("locationResult" to buildLocationJson(location, includeMockData = true))
         appendFaceParameters(endpoints, items, client, activeId = activity.id, faceImageObjectId = faceImageObjectId)
-        return submitSign(endpoints, client, items)
+        return submitSign(endpoints, client, activity, items)
     }
 
     suspend fun signQrCode(
@@ -430,7 +389,7 @@ object ChaoxingSignExecutor {
             items.add("validate" to captchaValidate)
         }
         appendFaceParameters(endpoints, items, client, activeId = targetActiveId, faceImageObjectId = faceImageObjectId)
-        return submitSign(endpoints, client, items)
+        return submitSign(endpoints, client, activity, items)
     }
 
     suspend fun signCodeOrGesture(
@@ -486,7 +445,7 @@ object ChaoxingSignExecutor {
         if (captchaValidate != null) {
             items.add("validate" to captchaValidate)
         }
-        return submitSign(endpoints, client, items)
+        return submitSign(endpoints, client, activity, items)
     }
 
     private suspend fun appendFaceParameters(
@@ -527,22 +486,23 @@ object ChaoxingSignExecutor {
         }.toString()
     }
 
-    internal suspend fun submitSign(
+    private suspend fun submitSign(
         endpoints: ChaoxingEndpoints,
         client: ChaoxingHttpClient,
-        queryItems: List<Pair<String, String>>,
-        formReferer: String? = null,
+        activity: ChaoxingSignActivity,
+        items: List<Pair<String, String>>,
     ): ChaoxingSignOutcome {
-        // 照片签到使用页面的 AJAX 表单协议；重新准备后的补交也必须保留相同格式。
-        val response = if (formReferer != null) {
-            client.postForm(endpoints.stuSignBase, queryItems, headers = mapOf(
-                "Referer" to formReferer,
+        val referer = preSignUrl(endpoints, client, activity)
+        val response = client.postForm(
+            endpoints.stuSignBase,
+            items,
+            headers = mapOf(
+                "Referer" to referer,
+                "Origin" to java.net.URI(referer).resolve("/").toString().trimEnd('/'),
                 "X-Requested-With" to "XMLHttpRequest",
                 "Content-Type" to "application/x-www-form-urlencoded; charset=UTF-8",
-            ))
-        } else {
-            client.get(ChaoxingHttpClient.encodeChaoxingUrl(endpoints.stuSignBase, queryItems))
-        }
+            ),
+        )
         if (!response.isSuccessful) {
             throw ChaoxingError.NetworkError(statusCode = response.statusCode, message = "签到请求失败")
         }

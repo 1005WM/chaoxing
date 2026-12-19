@@ -130,6 +130,8 @@ class ChaoxingHttpClient private constructor(
         .cookieJar(CookieJar.NO_COOKIES)
         .build()
 
+    private val signClient by lazy { ChaoxingSignRoute.client(httpClient) }
+
     private var _session: ChaoxingAccountSession
     private var _userAgent: String = userAgent
     private var _storageCloudToken: String? = null
@@ -507,7 +509,7 @@ class ChaoxingHttpClient private constructor(
 
         while (true) {
             currentCoroutineContext().ensureActive()
-            val rawResponse = awaitCall(currentRequest)
+            val rawResponse = awaitCall(currentRequest, requestGeneration)
             currentCoroutineContext().ensureActive()
 
             if (isClientInvalidated()) {
@@ -571,9 +573,23 @@ class ChaoxingHttpClient private constructor(
         }
     }
 
-    private suspend fun awaitCall(request: Request): RawResponse =
+    private suspend fun awaitCall(request: Request, generation: Long): RawResponse {
+        if (!ChaoxingSignRoute.matches(request.url)) return sendRequest(request, httpClient)
+        try {
+            val response = sendRequest(request, signClient)
+            if (response.statusCode != 404) return response
+        } catch (error: ChaoxingError.NetworkError) {
+            // 提交后丢失回执不能证明签到失败，避免重复提交。
+            if (request.method != "GET" && !ChaoxingSignRoute.failedBeforeSend(error.cause)) throw error
+        }
+        currentCoroutineContext().ensureActive()
+        ensureGenerationOrThrow(generation)
+        return sendRequest(request, httpClient)
+    }
+
+    private suspend fun sendRequest(request: Request, transport: OkHttpClient): RawResponse =
         suspendCancellableCoroutine { continuation ->
-            val call = httpClient.newCall(request)
+            val call = transport.newCall(request)
             val rejectedAsInvalidated = synchronized(lock) {
                 if (isInvalidated) {
                     true
@@ -614,7 +630,7 @@ class ChaoxingHttpClient private constructor(
                                 ChaoxingError.NetworkError(
                                     statusCode = null,
                                     message = e.message ?: "网络请求失败",
-                                ),
+                                ).apply { initCause(e) },
                             )
                         }
                     }
