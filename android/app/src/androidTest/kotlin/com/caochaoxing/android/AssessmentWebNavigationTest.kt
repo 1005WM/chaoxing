@@ -66,6 +66,7 @@ class AssessmentWebNavigationTest {
                 view.webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = original.shouldOverrideUrlLoading(view, request)
                     override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) = original.onPageStarted(view, url, favicon)
+                    override fun onPageCommitVisible(view: WebView, url: String) = original.onPageCommitVisible(view, url)
                     override fun onPageFinished(view: WebView, url: String) = original.onPageFinished(view, url)
                     override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) = original.onReceivedError(view, request, error)
                     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
@@ -76,8 +77,21 @@ class AssessmentWebNavigationTest {
                                 else fixture("只允许手机学习通APP考试", "", "")
                             preview -> if (mobileAgent) fixture("模拟手机考试说明", "考试入口回归", "<p>仅检查导航，不开始真实考试</p>")
                                 else fixture("手机身份丢失", "", "")
-                            desktop -> fixture("模拟电脑版课程", "考试入口回归", "<a title='作业' data-url='wrong' href='https://mooc1.chaoxing.com/work/list'>作业</a> <a title='考试' data-url='$exams' href='$exams'>考试</a>")
-                            exams -> fixture("模拟电脑版考试列表", "考试入口回归", "<a id='paper' href='$paper'>查看考试说明</a>")
+                            desktop -> fixture("模拟电脑版课程", "考试入口回归", """
+                                <a title="作业" data-url="wrong" href="https://mooc1.chaoxing.com/work/list">作业</a>
+                                <script>
+                                setTimeout(function() {
+                                  var tab = document.createElement("button");
+                                  tab.title = "考试";
+                                  tab.dataset.url = "$exams";
+                                  tab.onclick = function() {
+                                    document.querySelector("h1").textContent = "模拟电脑版考试列表";
+                                    tab.outerHTML = '<a id="paper" href="$paper">查看考试说明</a>';
+                                  };
+                                  document.body.appendChild(tab);
+                                }, 750);
+                                </script>
+                            """)
                             paper -> fixture("模拟电脑版考试说明", "考试入口回归", "<p>同一份考试的电脑版入口</p>")
                             else -> fixture("错误的入口", "", "")
                         }
@@ -145,6 +159,9 @@ class AssessmentWebNavigationTest {
             click("切换到电脑版")
             waitFor("document.querySelector('h1')?.textContent === '模拟电脑版考试列表' && navigator.userAgent.includes('Windows NT') && !navigator.userAgent.includes('ChaoXingStudy_')")
             capture("desktop")
+            evaluate("document.querySelector('h1').textContent = '刷新前'")
+            click("刷新页面")
+            waitFor("document.querySelector('h1')?.textContent === '模拟电脑版考试列表'")
             evaluate("document.getElementById('paper').click()")
             waitFor("location.href === '$paper' && document.querySelector('h1')?.textContent === '模拟电脑版考试说明'")
             click("切换到手机版")
@@ -152,7 +169,11 @@ class AssessmentWebNavigationTest {
         }
     }
 
-    private fun checkHomeworkNavigation(opensDetail: Boolean) {
+    @Test
+    fun courseEntryOpensHomeworkInsteadOfTasksByDefaultAndAfterSwitch() =
+        checkHomeworkNavigation(opensDetail = false, startsAtCourse = true)
+
+    private fun checkHomeworkNavigation(opensDetail: Boolean, startsAtCourse: Boolean = false) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val capture = InstrumentationRegistry.getArguments().getString("capture") == "true"
         val app = instrumentation.targetContext.applicationContext as CaochaoxingApp
@@ -162,6 +183,7 @@ class AssessmentWebNavigationTest {
         val mobile = "https://fixture.chaoxing.com/work/phone/task-work?workId=9"
         val blank = "https://fixture.chaoxing.com/mooc-ans/mooc2/work/task?workId=10"
         val course = desktopAssessmentCourseFallback(desktop)
+        val entry = if (startsAtCourse) checkNotNull(course) else desktop
         val chapters = "https://fixture.chaoxing.com/mooc-ans/mycourse/studentstudy?chapterId=11"
         val list = "https://mooc1.chaoxing.com/mooc2/work/list?enc=fixture-list"
         val automation = instrumentation.uiAutomation
@@ -206,7 +228,10 @@ class AssessmentWebNavigationTest {
                                     course -> fixture(
                                         "模拟电脑版课程",
                                         "第 3 章 软件测试",
-                                        "<a title='作业' data-url='$list' href='$list'>作业</a>",
+                                        """
+                                        <nav><a class="active">任务</a><a data-url="$list"> 作业 </a></nav>
+                                        <div>任务页面</div>
+                                        """,
                                     )
                                     list -> fixture(
                                         "模拟电脑版作业列表",
@@ -221,13 +246,13 @@ class AssessmentWebNavigationTest {
                                 return WebResourceResponse("text/html", "UTF-8", page.byteInputStream())
                             }
                         }
-                        web.loadUrl(desktop)
+                        web.loadUrl(entry)
                         ready.offer(web)
                     }
                 })
                 activity.setContent {
                     CaochaoxingTheme {
-                        AssessmentWebScreen(app.appState, desktop, mobile, "第 3 章 软件测试", onBack = {})
+                        AssessmentWebScreen(app.appState, entry, mobile, "第 3 章 软件测试", onBack = {})
                     }
                 }
             }
@@ -259,12 +284,26 @@ class AssessmentWebNavigationTest {
                 waitFor(condition, "Page not shown: $heading")
             }
             fun switchTo(description: String) {
-                var switch = checkNotNull(automation.rootInActiveWindow.findDescription(description))
+                val deadline = SystemClock.uptimeMillis() + 4000
+                var node = automation.rootInActiveWindow.findDescription(description)
+                while (node == null && SystemClock.uptimeMillis() < deadline) {
+                    SystemClock.sleep(100)
+                    node = automation.rootInActiveWindow.findDescription(description)
+                }
+                var switch = checkNotNull(node) { "Missing $description" }
                 while (!switch.isClickable) switch = checkNotNull(switch.parent)
                 assertTrue(switch.performAction(AccessibilityNodeInfo.ACTION_CLICK))
             }
 
-            if (!opensDetail) switchTo("切换到电脑版")
+            if (startsAtCourse) {
+                checkPage("模拟电脑版作业列表", "Windows NT")
+                switchTo("切换到手机版")
+                checkPage("模拟手机版作业", "Android")
+                switchTo("切换到电脑版")
+                checkPage("模拟电脑版作业列表", "Windows NT")
+                assertTrue(evaluate("location.href === '$list'") == "true")
+                return@use
+            }
             checkPage("模拟电脑版作业", "Windows NT")
             evaluate("document.getElementById('blank').click()")
             if (opensDetail) {

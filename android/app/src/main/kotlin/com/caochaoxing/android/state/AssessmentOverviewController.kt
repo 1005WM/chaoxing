@@ -163,7 +163,7 @@ class AssessmentOverviewController(
         val client = clientProvider() ?: return
         val snapshot = _uiState.value
         val targets = courses.filter { course ->
-            course.id !in snapshot.loadingCourseKeys && (force || course.id !in snapshot.summaries)
+            course.id !in snapshot.loadingCourseKeys && (force || snapshot.summaries[course.id]?.examLoadFailed != false)
         }
         if (targets.isEmpty()) return
 
@@ -176,7 +176,7 @@ class AssessmentOverviewController(
                     val result = semaphore.withPermit {
                         if (gen != generation.get()) return@withPermit null
                         try {
-                            Result.success(fetchSummary(client, course))
+                            Result.success(fetchSummary(client, course).keepPreviousExams(snapshot.summaries[course.id]))
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Throwable) {

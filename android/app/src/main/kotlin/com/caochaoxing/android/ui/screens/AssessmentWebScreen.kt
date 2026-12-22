@@ -62,6 +62,10 @@ import com.caochaoxing.android.ui.theme.CxTypography
 import com.caochaoxing.core.model.ChaoxingStoredCookie
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 import kotlinx.coroutines.withContext
 
 /**
@@ -105,10 +109,50 @@ internal fun assessmentMobileUserAgent(browserUserAgent: String, clientUserAgent
 
 private fun openCourseAssessmentScript(exam: Boolean): String = """
 (function() {
-  var tab = document.querySelector('[title="${if (exam) "考试" else "作业"}"][data-url], [aria-label="${if (exam) "考试" else "作业"}"][data-url]');
+  var label = "${if (exam) "考试" else "作业"}";
+  var tabs = Array.from(document.querySelectorAll('[data-url], [role="tab"], nav a, li a, button, a[title], a[aria-label]'));
+  var tab = tabs.find(function(el) {
+    if (!el.getClientRects().length) return false;
+    return [el.title, el.getAttribute('aria-label'), el.textContent].some(function(text) {
+      return text && text.replace(/\s/g, '') === label;
+    });
+  });
   if (!tab) return false;
-  tab.click();
-  return true;
+  if (label === "考试") {
+    if (!window.__assessmentTabOpened) tab.click();
+    window.__assessmentTabOpened = true;
+    return true;
+  }
+  function selected(el) {
+    return el && el.matches('[aria-selected="true"],[aria-current="page"],.active,.current,.selected,.cur');
+  }
+  function homeworkList(raw) {
+    if (!raw) return null;
+    try {
+      var target = new URL(raw, document.baseURI);
+      if (target.protocol === 'https:' && /(^|\.)chaoxing\.com$/i.test(target.hostname) &&
+          /^\/(?:mooc-ans\/)?mooc2\/work\/list\/?$/i.test(target.pathname)) return target.href;
+    } catch (e) {}
+    return null;
+  }
+  if (selected(tab) || selected(tab.closest('li')) ||
+      Array.from(document.querySelectorAll('iframe[src]')).some(function(frame) {
+        return frame.getClientRects().length && homeworkList(frame.src);
+      })) return true;
+  // 菜单的事件绑定可能晚于首屏。先按页面逻辑点击，再检查是否真正切换。
+  var count = window.__homeworkTabAttempts || 0;
+  if (count >= 2) {
+    var link = homeworkList(tab.getAttribute('data-url')) || homeworkList(tab.getAttribute('href'));
+    if (link) {
+      location.replace(link);
+      return true;
+    }
+  }
+  if (count < 4) {
+    window.__homeworkTabAttempts = count + 1;
+    tab.click();
+  }
+  return false;
 })();
 """
 
@@ -152,12 +196,12 @@ fun AssessmentWebScreen(
     val opensHomework = remember(url) { isHomeworkDetailUrl(url) }
     val opensExam = remember(url, mobileUrl) { isMobileExamUrl(mobileUrl ?: url) || isDesktopExamUrl(url) }
     val currentOpensExam by rememberUpdatedState(opensExam)
-    // 单项电脑版作业页默认进电脑版；课程入口/列表回退则默认进手机版，避免一开始就是易白页的列表。
-    var desktopMode by remember(url) { mutableStateOf(isIndividualDesktopAssessmentUrl(url)) }
+    var desktopMode by remember(url, mobileUrl) { mutableStateOf(preferDesktopAssessment(url, mobileUrl)) }
     val currentDesktopMode by rememberUpdatedState(desktopMode)
     val currentDesktopCourseFallback by rememberUpdatedState(remember(url) { desktopAssessmentCourseFallback(url) })
     var triedDesktopCourse by remember(url) { mutableStateOf(false) }
     var openedAssessmentTab by remember(url) { mutableStateOf(false) }
+    var loadAttempt by remember { mutableStateOf(0) }
     var isLoading by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var redirectedToMobile by remember { mutableStateOf(false) }
@@ -273,6 +317,7 @@ fun AssessmentWebScreen(
             }
             webViewClient = object : WebViewClient() {
                 private var navigationVersion = 0
+                private var tabLookupVersion = -1
 
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
                     request.isForMainFrame && blockNavigation(view, request)
@@ -284,27 +329,49 @@ fun AssessmentWebScreen(
                     if (!url.isNullOrBlank()) currentUrl = url
                 }
 
+                private fun openCourseTab(view: WebView, url: String, attempt: Int = 0) {
+                    val coursePage = isDesktopAssessmentCourseUrl(url) ||
+                        (!currentOpensExam && !opensHomework && isCourseStudyUrl(url))
+                    if (!currentDesktopMode || openedAssessmentTab || !coursePage ||
+                        view.url != url || !view.isAttachedToWindow || errorMessage != null) return
+                    val version = navigationVersion
+                    if (attempt == 0 && tabLookupVersion == version) return
+                    tabLookupVersion = version
+                    view.evaluateJavascript(openCourseAssessmentScript(currentOpensExam)) { opened ->
+                        if (version != navigationVersion || !currentDesktopMode || view.url != url) return@evaluateJavascript
+                        if (opened == "true") openedAssessmentTab = true
+                        else if (attempt < 16) view.postDelayed({
+                            if (version == navigationVersion) openCourseTab(view, url, attempt + 1)
+                        }, 300)
+                    }
+                }
+
+                override fun onPageCommitVisible(view: WebView, url: String) {
+                    if (view.url != url || errorMessage != null || !currentDesktopMode) return
+                    // 电脑版子资源可能一直未完成。已可见的正文不应被超时提示遮挡。
+                    isLoading = false
+                    openCourseTab(view, url)
+                }
+
                 override fun onPageFinished(view: WebView?, url: String?) {
+                    if (view == null || url == null || view.url != url || errorMessage != null) return
                     isLoading = false
                     if (clearHistoryOnPageFinish) {
-                        view?.clearHistory()
+                        view.clearHistory()
                         clearHistoryOnPageFinish = false
                     }
-                    canGoBack = view?.canGoBack() == true
-                    if (!url.isNullOrBlank()) currentUrl = url
+                    canGoBack = view.canGoBack()
+                    currentUrl = url
                     // 学习通 H5 / 电脑版页面靠 jsBridge 的 CLIENT_OPEN_URL 跳转；官方 App 之外
                     // 这个调用会被丢弃，点条目没反应。这里只补一个「收到打开请求就跳转」的兼容层。
-                    view?.evaluateJavascript(BRIDGE_COMPAT_JS, null)
-                    if (view == null || url == null || !currentDesktopMode || !isDesktopAssessmentUrl(url)) return
+                    view.evaluateJavascript(BRIDGE_COMPAT_JS, null)
+                    if (!currentDesktopMode) return
+                    openCourseTab(view, url)
+                    if (!isDesktopAssessmentUrl(url)) return
                     val version = navigationVersion
                     fun isCurrentPage(): Boolean = currentDesktopMode && view.isAttachedToWindow &&
                         version == navigationVersion && view.url == url && errorMessage == null
 
-                    if (!openedAssessmentTab && isDesktopAssessmentCourseUrl(url)) {
-                        view.evaluateJavascript(openCourseAssessmentScript(currentOpensExam)) { opened ->
-                            if (opened == "true") openedAssessmentTab = true
-                        }
-                    }
                     view.evaluateJavascript(CHECK_DESKTOP_LAYOUT_JS) { empty ->
                         if (empty != "true" || !isCurrentPage()) return@evaluateJavascript
                         view.postDelayed({
@@ -312,11 +379,11 @@ fun AssessmentWebScreen(
                                 view.evaluateJavascript(CHECK_DESKTOP_LAYOUT_JS) { stillEmpty ->
                                     if (stillEmpty == "true" && isCurrentPage()) {
                                         if (opensHomework) recoverHomework("学习通电脑版没有返回这份作业的内容。")
-                                        else if (!tryDesktopCourse(view)) errorMessage = "学习通电脑版没有返回作业内容。"
+                                        else if (!tryDesktopCourse(view)) errorMessage = "电脑版页面没有返回内容。"
                                     }
                                 }
                             }
-                        }, 1200)
+                        }, if (isDesktopAssessmentCourseUrl(url)) 5400L else 1200L)
                     }
                 }
 
@@ -359,6 +426,16 @@ fun AssessmentWebScreen(
         }
     }
 
+    LaunchedEffect(webView, loadAttempt, isLoading) {
+        if (!isLoading) return@LaunchedEffect
+        delay(25_000)
+        if (isLoading) {
+            isLoading = false
+            errorMessage = "加载超时，请刷新重试。"
+            webView.stopLoading()
+        }
+    }
+
     LaunchedEffect(url, mobileUrl, desktopMode) {
         val target = if (desktopMode) url else (mobileUrl ?: url)
         triedDesktopCourse = false
@@ -370,13 +447,17 @@ fun AssessmentWebScreen(
             return@LaunchedEffect
         }
         blocked = false
+        loadAttempt++
+        isLoading = true
+        errorMessage = null
         webView.stopLoading()
         clearHistoryOnPageFinish = true
         canGoBack = false
         currentUrl = target
         applyMode(desktopMode)
+        val attempt = loadAttempt
         injectChaoxingCookies(appState, target)
-        webView.loadUrl(target)
+        if (attempt == loadAttempt) webView.loadUrl(target)
     }
 
     if (showAi) AiDraftSheet(aiPageUrl, title, aiQuestions, readError = aiReadError, readWarning = aiReadWarning,
@@ -503,11 +584,16 @@ fun AssessmentWebScreen(
                     }
                     IconButton(
                         onClick = {
+                            val target = webView.url?.takeIf(::isAllowedAssessmentUrl)
+                                ?: currentUrl.takeIf(::isAllowedAssessmentUrl) ?: return@IconButton
+                            loadAttempt++
                             webView.stopLoading()
+                            openedAssessmentTab = false
+                            triedDesktopCourse = isDesktopAssessmentCourseUrl(target)
                             redirectedToMobile = false
                             errorMessage = null
                             isLoading = true
-                            webView.reload()
+                            webView.loadUrl(target)
                         },
                         enabled = !blocked,
                     ) {
@@ -540,7 +626,7 @@ fun AssessmentWebScreen(
                     )
                     errorMessage != null -> WebNotice(
                         title = "网页加载失败",
-                        detail = "$errorMessage\n可返回后重试，或先在网页版确认该作业是否还能打开。",
+                        detail = errorMessage.orEmpty(),
                     )
                     else -> Unit
                 }
@@ -576,14 +662,16 @@ private fun WebNotice(title: String, detail: String) {
 }
 
 /** 把当前账号的 Cookie 写进 WebView，使网页保持登录态。只写 chaoxing.com 域。 */
-internal fun injectChaoxingCookies(appState: AndroidAppState, url: String) {
+internal suspend fun injectChaoxingCookies(appState: AndroidAppState, url: String) {
+    if (!isAllowedAssessmentUrl(url)) return
     val cookies: List<ChaoxingStoredCookie> = appState.activeClient?.session?.cookies.orEmpty()
     if (cookies.isEmpty()) return
     val manager = CookieManager.getInstance()
     manager.setAcceptCookie(true)
-    cookies
-        .filter { cookie -> cookie.domain.contains("chaoxing.com", ignoreCase = true) }
-        .forEach { cookie ->
+    val writes = buildList {
+        for (cookie in cookies) {
+            val host = cookie.domain.trim().trimStart('.').lowercase()
+            if (host != "chaoxing.com" && !host.endsWith(".chaoxing.com")) continue
             val value = buildString {
                 append(cookie.name).append('=').append(cookie.value)
                 append("; path=").append(cookie.path.ifBlank { "/" })
@@ -593,11 +681,19 @@ internal fun injectChaoxingCookies(appState: AndroidAppState, url: String) {
                 }
                 if (cookie.isSecure) append("; secure")
             }
-            manager.setCookie(url, value)
-            val domain = cookie.domain.trim().trimStart('.')
-            if (domain.isNotBlank()) {
-                manager.setCookie("https://$domain/", value)
+            add("https://$host/" to value)
+        }
+    }
+    if (writes.isEmpty()) return
+    // 等待内存中的 Cookie 可用，不在界面线程同步落盘。
+    withTimeoutOrNull(5_000) {
+        suspendCancellableCoroutine<Unit> { continuation ->
+            var pending = writes.size
+            writes.forEach { (origin, value) ->
+                manager.setCookie(origin, value) {
+                    if (--pending == 0 && continuation.isActive) continuation.resume(Unit)
+                }
             }
         }
-    manager.flush()
+    }
 }

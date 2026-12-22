@@ -54,7 +54,7 @@ internal fun desktopAssessmentUrl(item: ChaoxingAssessmentItem, courseCpi: Long?
  *
  * 与直接拼 `/mooc2/work/list` 相比，课程入口在真机上更不容易白页——页面加载后
  * 页面加载后按任务类型打开「作业」或「考试」标签，链接及校验参数由页面提供。
- * 它作为切换目标让「电脑版/手机版」按钮保持可见，默认仍打开手机版单项链接。
+ * 保留原始手机链接，供切回手机版时使用。
  */
 internal fun desktopAssessmentFallbackUrl(item: ChaoxingAssessmentItem, course: ChaoxingCourse?): String? {
     val courseId = item.courseId.takeIf { it > 0 }?.toString()
@@ -96,16 +96,16 @@ internal fun isDesktopExamUrl(url: String): Boolean {
 }
 
 internal fun isDesktopAssessmentCourseUrl(url: String): Boolean = when (assessmentPath(url)) {
-    DESKTOP_COURSE_PATH, "/mooc2-ans/mycourse/studentcourse", "/mooc-ans/mycourse/studentcourse" -> true
+    DESKTOP_COURSE_PATH, "/mooc2-ans/mycourse/studentcourse", "/mooc-ans/mycourse/studentcourse",
+    "/mycourse/studentcourse", "/mooc2/mycourse/studentcourse" -> true
     else -> false
 }
 
-/**
- * 单项作业的电脑版页面（不含课程入口与作业列表）。
- *
- * 用于决定初始视图：只有单项电脑版页才默认进电脑版；课程入口/列表作为回退
- * 切换目标时默认仍进手机版，避免一进来就是容易白页的电脑版列表。
- */
+/** 作业优先电脑版。只有课程入口可用的考试仍从原手机链接进入。 */
+internal fun preferDesktopAssessment(url: String, mobileUrl: String?): Boolean =
+    isIndividualDesktopAssessmentUrl(url) ||
+        (isDesktopAssessmentUrl(url) && !isMobileExamUrl(mobileUrl.orEmpty()))
+
 internal fun isIndividualDesktopAssessmentUrl(url: String): Boolean =
     isDesktopAssessmentUrl(url) && !isDesktopAssessmentCourseUrl(url) && !isHomeworkListUrl(url)
 

@@ -54,6 +54,32 @@ class AssessmentControllerTest {
         )
 
     @Test
+    fun examFailureRetainsLastResultAndRetriesUntilConfirmedEmpty() = runTest {
+        var calls = 0
+        val controller = AssessmentController(
+            clientProvider = { client() },
+            scope = this,
+            fetchSummary = { _, _, _ ->
+                when (++calls) {
+                    1 -> summaryOf(0).copy(exams = listOf(ChaoxingAssessmentItem(ChaoxingAssessmentKind.EXAM, "期末考试")))
+                    2 -> summaryOf(2).copy(examLoadFailed = true)
+                    else -> summaryOf(2)
+                }
+            },
+        )
+        controller.load(course)
+        advanceUntilIdle()
+        controller.load(course, forceRefresh = true)
+        advanceUntilIdle()
+        assertEquals("期末考试", controller.uiState.value.summary!!.exams.single().title)
+        assertEquals(2, controller.uiState.value.summary!!.works.size)
+        controller.load(course)
+        advanceUntilIdle()
+        assertEquals(3, calls)
+        assertEquals(0, controller.uiState.value.summary!!.exams.size)
+    }
+
+    @Test
     fun loadPublishesSummaryAndCachesItUntilForced() = runTest {
         var calls = 0
         val controller = AssessmentController(

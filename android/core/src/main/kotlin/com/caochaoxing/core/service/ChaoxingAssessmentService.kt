@@ -55,7 +55,9 @@ object ChaoxingAssessmentService {
         nowMs: Long = System.currentTimeMillis(),
         onSample: ((ChaoxingAssessmentKind, String) -> Unit)? = null,
     ): ChaoxingAssessmentSummary =
-        fetchSummary(ChaoxingEndpoints.PRODUCTION, client, course, nowMs, onSample)
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            fetchSummary(ChaoxingEndpoints.PRODUCTION, client, course, nowMs, onSample)
+        }
 
     internal suspend fun fetchSummary(
         endpoints: ChaoxingEndpoints,
@@ -84,6 +86,7 @@ object ChaoxingAssessmentService {
         ChaoxingAssessmentSummary(
             works = work.getOrDefault(emptyList()),
             exams = exam.getOrDefault(emptyList()),
+            examLoadFailed = exam.isFailure,
             warnings = warnings,
             fetchedAtMs = nowMs,
         )
@@ -319,7 +322,8 @@ object ChaoxingAssessmentService {
         return EXAM_ROW_REGEX.findAll(html).mapNotNull { match ->
             val attributes = match.groupValues[1]
             val inner = match.groupValues[2]
-            val data = attribute(attributes, "data")
+            val data = attribute(attributes, "data")?.takeIf { it.isNotBlank() }
+                ?: attribute(attributes, "data-url")
             if (data.isNullOrBlank()) return@mapNotNull null
 
             val cells = TD_REGEX.findAll(inner).map { cleanText(it.groupValues[1]) }.toList()
@@ -351,7 +355,7 @@ object ChaoxingAssessmentService {
 
     /** 页面文案里出现这些词时，视为「确实没有条目」而不是解析失败。 */
     internal fun looksLikeEmptyListPage(html: String): Boolean =
-        EMPTY_PAGE_MARKERS.any(html::contains)
+        EMPTY_PAGE_MARKERS.any(cleanText(NON_CONTENT.replace(html, " "))::contains)
 
     /**
      * 作业行的状态文案不一定在 `<b>` 里：有的版本用 `<i>` / `<em>` / `<span>`，
@@ -447,6 +451,7 @@ object ChaoxingAssessmentService {
     private val STATUS_KEYWORDS = listOf(
         "未交", "已交", "提交", "批阅", "完成", "查看", "做作业", "过期", "缺考", "进行中", "开始",
     )
+    private val NON_CONTENT = Regex("""(?is)<!--.*?-->|<(script|style|template)\b[^>]*>.*?</\1\s*>""")
     private val EMPTY_PAGE_MARKERS = listOf(
         "暂无作业", "暂无考试", "没有作业", "没有考试", "暂无数据", "暂时没有", "无数据",
         "暂未收到", "未收到考试", "暂未发布",

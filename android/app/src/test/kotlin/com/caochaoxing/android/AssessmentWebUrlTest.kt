@@ -10,6 +10,7 @@ import com.caochaoxing.android.ui.screens.desktopAssessmentUrl
 import com.caochaoxing.android.ui.screens.isAllowedAssessmentUrl
 import com.caochaoxing.android.ui.screens.isDesktopAssessmentUrl
 import com.caochaoxing.android.ui.screens.isIndividualDesktopAssessmentUrl
+import com.caochaoxing.android.ui.screens.preferDesktopAssessment
 import com.caochaoxing.android.ui.screens.isMobileHomeworkUrl
 import com.caochaoxing.android.ui.screens.isMobileExamUrl
 import com.caochaoxing.android.ui.screens.isDesktopExamUrl
@@ -104,7 +105,7 @@ class AssessmentWebUrlTest {
         assertTrue(fallback != null)
         assertTrue(isDesktopAssessmentUrl(fallback!!))
         assertTrue(fallback != item.taskUrl)
-        // 回退目标是课程入口而非单项作业页，因此默认仍从手机版进入。
+        assertTrue(preferDesktopAssessment(fallback, item.taskUrl))
         assertFalse(isIndividualDesktopAssessmentUrl(fallback))
         assertTrue(isMobileHomeworkUrl(item.taskUrl!!))
     }
@@ -136,6 +137,7 @@ class AssessmentWebUrlTest {
         val desktop = desktopAssessmentFallbackUrl(exam, course)!!
         assertTrue(isDesktopAssessmentUrl(desktop))
         assertFalse(isIndividualDesktopAssessmentUrl(desktop))
+        assertFalse(preferDesktopAssessment(desktop, exam.taskUrl))
         assertTrue(desktop != exam.taskUrl)
         assertEquals("https://mooc1-api.chaoxing.com/exam/phone/task-exam?examId=1", assessmentItemUrl(exam))
     }

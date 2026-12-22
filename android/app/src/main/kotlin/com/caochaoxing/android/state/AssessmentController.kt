@@ -76,7 +76,7 @@ class AssessmentController(
         val current = _uiState.value
         if (!forceRefresh) {
             if (current.courseKey == key && current.isLoading) return
-            if (current.courseKey == key && current.summary != null && current.errorMessage == null) return
+            if (current.courseKey == key && current.summary?.examLoadFailed == false && current.errorMessage == null) return
         }
 
         val client = clientProvider()
@@ -101,7 +101,7 @@ class AssessmentController(
             val samples = java.util.concurrent.ConcurrentHashMap<ChaoxingAssessmentKind, String>()
             val onSample: (ChaoxingAssessmentKind, String) -> Unit = { kind, text -> samples[kind] = text }
             try {
-                val summary = fetchSummary(client, course, onSample)
+                val summary = fetchSummary(client, course, onSample).keepPreviousExams(previous)
                 _uiState.value = CourseAssessmentUiState(
                     courseKey = key,
                     summary = summary,

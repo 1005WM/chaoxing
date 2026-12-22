@@ -291,6 +291,23 @@ class AssessmentServiceTest {
     }
 
     @Test
+    fun failedExamRequestIsDifferentFromAnEmptyExamList() = runTest {
+        MockWebServer().use { server ->
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse =
+                    if (request.path.orEmpty().contains("examList")) MockResponse().setResponseCode(503)
+                    else MockResponse().setBody(workHtml)
+            }
+            server.start()
+            val summary = ChaoxingAssessmentService.fetchSummary(
+                ChaoxingEndpoints.forTesting(server.url("/").toString().trimEnd('/')), syntheticClient(), course,
+            )
+            assertTrue(summary.examLoadFailed)
+            assertTrue(summary.works.isNotEmpty())
+        }
+    }
+
+    @Test
     fun bothPagesFailingSurfacesAnError() = runTest {
         val server = MockWebServer()
         server.start()
@@ -365,6 +382,8 @@ class AssessmentServiceTest {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     val path = request.path.orEmpty()
                     return when {
+                        path.startsWith("/primary/") && path.contains("examList") ->
+                            MockResponse().setBody("<script>var empty = '暂无考试';</script>")
                         path.startsWith("/primary/") -> MockResponse().setResponseCode(500)
                         path.contains("workList") -> MockResponse().setResponseCode(200).setBody(workHtml)
                         else -> MockResponse().setResponseCode(200).setBody(examHtml)
@@ -389,6 +408,10 @@ class AssessmentServiceTest {
 
     @Test
     fun emptyListPageIsNotTreatedAsParseFailure() {
+        val alternate = examHtml.replace("<tr data=", "<tr data-url=")
+        assertEquals(ChaoxingAssessmentService.parseExamListHtml(examHtml, "https://example.com", course),
+            ChaoxingAssessmentService.parseExamListHtml(alternate, "https://example.com", course))
+        assertFalse(ChaoxingAssessmentService.looksLikeEmptyListPage("<!--暂无考试--><template>暂无数据</template>"))
         assertTrue(ChaoxingAssessmentService.looksLikeEmptyListPage("<div>暂无考试</div>"))
         assertFalse(ChaoxingAssessmentService.looksLikeEmptyListPage("<div>访问被拒绝</div>"))
     }

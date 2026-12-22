@@ -6,7 +6,7 @@
 [![License: AGPL-3.0-only](https://img.shields.io/badge/License-AGPL--3.0--only-orange.svg)](LICENSE)
 ![Platforms](https://img.shields.io/badge/Platforms-macOS%20%7C%20iOS%20%7C%20iPadOS%20%7C%20Android-2ea44f)
 
-> **Android 下载**：[下载 v1.6.26 APK](https://github.com/1005WM/chaoxing/releases/download/v1.6.26/Caochaoxing-v1.6.26-android-universal-debug.apk)，或前往 [GitHub Releases](https://github.com/1005WM/chaoxing/releases/latest) 查看最新版本。支持 Android 8.0 及以上。
+> **Android 下载**：[下载 v1.6.27 APK](https://github.com/1005WM/chaoxing/releases/download/v1.6.27/Caochaoxing-v1.6.27-android-universal-debug.apk)，或前往 [GitHub Releases](https://github.com/1005WM/chaoxing/releases/latest) 查看最新版本。支持 Android 8.0 及以上。
 >
 > **详细使用说明**：[Caochaoxing Android 使用说明](https://blog.0913000.xyz/posts/caochaoxing-android-manual/)，包含登录、AI 答题、刷课、签到、备份与更新等操作。
 
@@ -16,12 +16,12 @@ Caochaoxing 是一个面向 **macOS、iOS / iPadOS 和 Android** 的非官方学
 
 ## Android 安装与升级
 
-- 当前发布版本为 **v1.6.26**，构建号 **41**，安装包标识为 `com.caochaoxing.android.debug`。
-- 从上方链接下载 APK 后安装。本版与 **v1.6.25、v1.6.24、v1.6.23、v1.6.22、v1.6.21、v1.6.20、v1.6.19 签名相同**，可直接覆盖安装，保留已有账号和设置。
+- 当前发布版本为 **v1.6.27**，构建号 **42**，安装包标识为 `com.caochaoxing.android.debug`。
+- 从上方链接下载 APK 后安装。本版与 **v1.6.26、v1.6.25、v1.6.24、v1.6.23、v1.6.22、v1.6.21、v1.6.20、v1.6.19 签名相同**，可直接覆盖安装，保留已有账号和设置。
 - **v1.6.18 签名不同**。从该版本升级前，请先在设置中导出包含会话的备份，妥善保存，再卸载旧版、安装新版并导入备份。备份包含账号凭据，不要公开分享。
 - 本仓库当前最新版 Release 提供 Android APK、`latest.json` 和 `SHA256SUMS.txt`。Apple 平台请按下方构建说明自行编译。
 
-**v1.6.26 更新**：统一各类签到的表单提交方式，移除已停用的准备请求，增加备用线路。提交后等不到回执时，不自动重发。
+**v1.6.27 更新**：作业默认优先打开电脑版，修复切换后停留在任务页、网页刷新卡住和考试列表偶尔读取失败的问题。地图选点增加备用街道底图。
 
 > **代签功能尚未经过大范围测试，实际考勤效果仍待验证。** 如果遇到问题，欢迎在本仓库的 **Issues → New issue** 反馈。请写明设备、版本、操作步骤及预期和实际结果，并隐去账号、Cookie、课堂二维码等个人信息。详见[反馈与贡献](#反馈与贡献)。
 
@@ -55,14 +55,14 @@ Caochaoxing 是一个面向 **macOS、iOS / iPadOS 和 Android** 的非官方学
 
 ## 验证状态
 
-Android 一栏为 v1.6.26 发布验证结果。Apple 平台沿用已有验证记录，本次未重新构建或测试。
+Android 一栏为 v1.6.27 发布验证结果。Apple 平台沿用已有验证记录，本次未重新构建或测试。
 
 新版本分别显示本次请求获接受、此前已签、失败或未确认的数量。旧记录保留原来的合计，并标明可能包含此前已签。客户端收到的回执仍缺少与真实课堂后台考勤记录的核对。
 
 | 环境 | 已验证的范围 |
 | --- | --- |
 | iOS / iPadOS | Xcode 26.3 完成通用模拟器 Release 编译、链接及资源打包，并在全新的 iPhone 17 模拟器启动至登录页。此前的授权账号登录及课程、活动读取见 [iOS 验证记录](docs/VALIDATION.md)。 |
-| Android | 177 项单元测试通过，APK 构建通过，签名与 v1.6.25 一致。签到流程使用模拟服务验证，真实课堂考勤仍需现场核对。 |
+| Android | 180 项单元测试、4 项网页导航测试和 9 项地图测试通过。APK 签名与 v1.6.26 一致。网页使用模拟页面验证，主备地图均已用真实网络验证。 |
 | macOS / Swift Package | 122 项 Swift 测试通过，覆盖共享库、iOS 状态控制器和 macOS 账号操作。macOS Release 可执行文件构建及本地签名校验通过。回放测试使用模拟响应，本轮未核对线上学习记录。[macOS 回归测试](Tests/CaochaoxingMacTests/MacAppStateRegressionTests.swift) |
 
 欢迎在自己的设备上试用，并通过 GitHub Issues 反馈成功或失败的结果。如果希望验证提交后的记录，请使用由教师或管理员明确授权、与正式考勤隔离的测试班级和测试账号，并请组织者核对后台记录。
@@ -122,7 +122,7 @@ Android 一栏为 v1.6.26 发布验证结果。Apple 平台沿用已有验证记
 
 为保持项目 100% 纯开源且不绑定商业地图开发者密钥，Android 端采用开放地图组件配合纯 Kotlin 坐标转换：
 
-- **免 API Key 嵌入式选点**：位置签到工作台通过内嵌 `WebView` 加载本地页面和内置 **Leaflet 1.9.4**，通过 HTTPS 获取 **OpenStreetMap** 底图。支持点击选点、拖动图钉和显示教师指定范围。底图失败或超时时显示可操作的本地坐标网格，并提供「重新加载」入口；网络恢复或底图晚到时可恢复在线地图。
+- **免 API Key 嵌入式选点**：位置签到工作台通过内嵌 `WebView` 加载本地页面和内置 **Leaflet 1.9.4**，通过 HTTPS 获取 **OpenStreetMap** 底图。支持点击选点、拖动图钉和显示教师指定范围。主线路全部报错或 3 秒未显示底图时，自动尝试 OpenFreeMap 备用地图。两条线路都失败或加载超时时显示坐标网格，可重新加载。
 - **常用地点地图选点**：设置中的「管理地点 → 添加新地点」提供独立地图选点页。支持拖动地图、点击和缩放，中心标记对应选定坐标；点击「使用此位置」回填表单，保留名称和地址，保存时统一转换为 BD-09。取消选点不修改表单。
 - **开放地理编码与原生定位**：地点关键词搜索使用 **OpenStreetMap Nominatim**（`NominatimGeocoder`，不携带任何超星 Cookie）；“当前定位 (GPS)”按钮调用 Android 原生 `LocationManager`（`SystemLocationProvider`）请求单次前台 `WGS-84` 坐标（不申请后台定位权限）。
 - **三坐标系互转与国内地图协作**：纯 Kotlin 实现 **`WGS-84 <-> GCJ-02 <-> BD-09`** 双向转换（`CoordinateConverter`）与外部坐标文本/链接解析（`ExternalCoordinateParser`）：

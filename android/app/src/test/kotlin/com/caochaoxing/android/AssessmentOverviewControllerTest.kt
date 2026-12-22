@@ -204,6 +204,32 @@ class AssessmentOverviewControllerTest {
     }
 
     @Test
+    fun partialExamRefreshKeepsBadgeAndRetriesOnNextLoad() = runTest {
+        val course = course(1L, "数学")
+        var calls = 0
+        val controller = AssessmentOverviewController(
+            clientProvider = { client() },
+            scope = this,
+            fetchSummary = { _, target ->
+                when (++calls) {
+                    1 -> summaryOf(target, pending = 0, pendingExams = 1)
+                    2 -> summaryOf(target, pending = 0).copy(examLoadFailed = true)
+                    else -> summaryOf(target, pending = 0)
+                }
+            },
+        )
+        controller.load(listOf(course))
+        advanceUntilIdle()
+        controller.load(listOf(course), force = true)
+        advanceUntilIdle()
+        assertEquals(1, controller.uiState.value.pendingExamCount)
+        controller.load(listOf(course))
+        advanceUntilIdle()
+        assertEquals(3, calls)
+        assertEquals(0, controller.uiState.value.pendingExamCount)
+    }
+
+    @Test
     fun loadCachesPerCourseAndAggregatesPending() = runTest {
         val math = course(1L, "高等数学")
         val physics = course(2L, "大学物理")

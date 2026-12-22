@@ -175,7 +175,11 @@ data class ChaoxingAssessmentSummary(
     val exams: List<ChaoxingAssessmentItem> = emptyList(),
     val warnings: List<String> = emptyList(),
     val fetchedAtMs: Long = 0L,
+    val examLoadFailed: Boolean = false,
 ) {
+    fun keepPreviousExams(previous: ChaoxingAssessmentSummary?): ChaoxingAssessmentSummary =
+        if (examLoadFailed && previous != null) copy(exams = previous.exams) else this
+
     val items: List<ChaoxingAssessmentItem>
         get() = works + exams
 

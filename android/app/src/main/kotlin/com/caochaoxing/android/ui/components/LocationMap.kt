@@ -67,7 +67,7 @@ internal class LocationMapController(
                 val asset = request.url.path.orEmpty().removePrefix("/assets/")
                 val mime = when (asset) {
                     "leaflet_picker.html" -> "text/html"
-                    "leaflet/leaflet.js" -> "application/javascript"
+                    "leaflet/leaflet.js", "leaflet/streets.js", "leaflet/vector-tile.js" -> "application/javascript"
                     "leaflet/leaflet.css" -> "text/css"
                     "leaflet/images/layers.png", "leaflet/images/layers-2x.png",
                     "leaflet/images/marker-icon.png", "leaflet/images/marker-icon-2x.png",

@@ -9,6 +9,8 @@
   <title>位置坐标拾取</title>
   <link rel="stylesheet" href="leaflet/leaflet.css" onerror="window.leafletStyleFailed=true" />
   <script src="leaflet/leaflet.js"></script>
+  <script src="leaflet/vector-tile.js"></script>
+  <script src="leaflet/streets.js"></script>
   <style>
     :root {
       --bg: #f6f7f4;
@@ -496,8 +498,12 @@
 
       let fallbackEventsBound = false;
       let loadTimeoutId = null;
+      let backupTimer = null;
+      let backupLayer = null;
+      let requestingBackup = false;
 
       function clearLoadTimeout() {
+        clearTimeout(backupTimer);
         if (loadTimeoutId !== null) {
           clearTimeout(loadTimeoutId);
           loadTimeoutId = null;
@@ -729,11 +735,74 @@
         notifyReady();
       };
 
+      // 首张底图超时后才尝试备用源。保留原请求，允许慢网络晚到恢复。
+      async function tryBackup() {
+        clearTimeout(backupTimer);
+        if (requestingBackup || backupLayer || tileLoadCount > 0) return;
+        requestingBackup = true;
+        const generation = mapGeneration;
+        try {
+          const layer = await window.createStreetLayer();
+          if (generation !== mapGeneration || tileLoadCount > 0) return;
+          backupLayer = layer;
+          bindLayer(layer, generation);
+          layer.addTo(leafletMap);
+        } catch (_) {
+          if (generation === mapGeneration && tileLoadCount === 0 && tileErrorCount > 0)
+            window.activateFallback("在线地图不可用，已切换坐标网格");
+        } finally {
+          if (generation === mapGeneration) requestingBackup = false;
+        }
+      }
+
+      function bindLayer(layer, generation) {
+        function active() {
+          return generation === mapGeneration && (layer === tileLayer || layer === backupLayer);
+        }
+        layer.on("loading", function () {
+          if (active() && layer === tileLayer) watchTiles();
+        });
+        layer.on("tileload", function () {
+          if (!active()) return;
+          clearTimeout(backupTimer);
+          if (backupLayer) {
+            const other = layer === tileLayer ? backupLayer : tileLayer;
+            tileLayer = layer;
+            backupLayer = null;
+            tileErrorCount = 0;
+            leafletMap.removeLayer(other);
+          }
+          tileLoadCount++;
+          if (state.mode === "fallback") {
+            showLeaflet();
+            leafletMap.invalidateSize(false);
+            if (state.hasMarker) applyLeafletMarker(state.lat, state.lon, state.title, true);
+            if (state.fence) applyLeafletFence(state.fence);
+          }
+          notifyMapEvent("onMapLoaded");
+        });
+        layer.on("tileerror", function () {
+          if (active()) tileErrorCount++;
+        });
+        layer.on("load", function () {
+          if (!active()) return;
+          if (tileLoadCount === 0) {
+            if (layer instanceof L.TileLayer) tryBackup();
+            else window.activateFallback("在线地图不可用，已切换坐标网格");
+            return;
+          }
+          clearLoadTimeout();
+          if (tileErrorCount > 0) notifyError("部分底图未加载，可重新加载");
+          else notifyMapEvent("onMapLoaded");
+        });
+      }
+
       function watchTiles() {
         clearLoadTimeout();
         tileLoadCount = 0;
         tileErrorCount = 0;
         notifyMapEvent("onMapLoading");
+        if (tileLayer instanceof L.TileLayer) backupTimer = setTimeout(tryBackup, 3000);
         loadTimeoutId = setTimeout(function () {
           loadTimeoutId = null;
           if (tileLoadCount === 0) {
@@ -775,29 +844,7 @@
             maxZoom: 19,
             attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
           });
-          tileLayer.on("loading", watchTiles);
-          tileLayer.on("tileload", function () {
-            if (generation !== mapGeneration) return;
-            tileLoadCount++;
-            if (state.mode === "fallback") {
-              showLeaflet();
-              leafletMap.invalidateSize(false);
-              if (state.hasMarker) applyLeafletMarker(state.lat, state.lon, state.title, true);
-              if (state.fence) applyLeafletFence(state.fence);
-            }
-            notifyMapEvent("onMapLoaded");
-          });
-          tileLayer.on("tileerror", function () {
-            if (generation !== mapGeneration) return;
-            tileErrorCount++;
-          });
-          tileLayer.on("load", function () {
-            if (generation !== mapGeneration) return;
-            clearLoadTimeout();
-            if (tileLoadCount === 0) window.activateFallback("在线地图不可用，已切换坐标网格");
-            else if (tileErrorCount > 0) notifyError("部分底图未加载，可重新加载");
-            else notifyMapEvent("onMapLoaded");
-          });
+          bindLayer(tileLayer, generation);
           tileLayer.addTo(leafletMap);
           leafletMap.on("click", function (e) {
             state.lat = e.latlng.lat;
@@ -826,7 +873,8 @@
         clearLoadTimeout();
         mapGeneration++;
         if (leafletMap) leafletMap.remove();
-        leafletMap = leafletMarker = leafletFence = tileLayer = null;
+        leafletMap = leafletMarker = leafletFence = tileLayer = backupLayer = null;
+        requestingBackup = false;
         state.readyNotified = false;
         state.errorNotified = false;
         state.mode = "pending";

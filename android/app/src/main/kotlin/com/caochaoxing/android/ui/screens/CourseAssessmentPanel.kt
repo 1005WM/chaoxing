@@ -150,15 +150,16 @@ fun LazyListScope.courseAssessmentItems(
         CxSectionHeader(
             title = "考试",
             trailing = when {
+                summary.examLoadFailed -> if (summary.exams.isEmpty()) "加载失败" else "上次结果"
                 summary.exams.isEmpty() -> "0 项"
-                else -> "${summary.exams.size} 项 · ${summary.exams.count { it.status.isPending }} 项未完成"
+                else -> "${summary.exams.size} 项，${summary.exams.count { it.status.isPending }} 项未完成"
             },
             modifier = Modifier.padding(top = 18.dp),
         )
     }
     if (summary.exams.isEmpty()) {
         item(key = "assessment_exam_empty") {
-            EmptyAssessmentRow(text = "这门课暂无考试")
+            EmptyAssessmentRow(text = if (summary.examLoadFailed) "请刷新重试" else "这门课暂无考试")
         }
     } else {
         itemsIndexed(
